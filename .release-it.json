@@ -1,6 +1,7 @@
 {
+  "only-version": true,
   "hooks": {
-    "before:init": "npm test"
+    "before:bump": "npm test"
   },
   "git": {
     "requireBranch": "main",
