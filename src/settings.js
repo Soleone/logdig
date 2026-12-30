@@ -5,14 +5,28 @@ import { randomUUID } from "node:crypto";
 
 export const DEFAULT_CONCURRENCY = 4;
 
-const SUMMARY_BACKENDS = ["auto", "pi", "claude"];
-// Claude Code's --effort levels; "default" means no LogDig override.
-const CLAUDE_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
-const CLAUDE_MODEL_PATTERN = /^[A-Za-z0-9][\w.:[\]-]*$/;
+export const SUMMARY_BACKENDS = ["auto", "pi", "claude", "codex", "agy"];
+// Effort levels per backend; "default" means no LogDig override.
+const BACKEND_EFFORT_LEVELS = {
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["off", "minimal", "low", "medium", "high", "xhigh"],
+  agy: ["off", "low", "medium", "high", "xhigh", "max"],
+};
+const MODEL_NAME_PATTERN = /^[A-Za-z0-9][\w.:[\]-]*$/;
+
+const OPTIONAL_SESSION_DIRS = [
+  ["claudeSessionDirectory", "Claude Code"],
+  ["codexSessionDirectory", "Codex"],
+  ["agySessionDirectory", "Agy"],
+];
+
+const COMMAND_KEYS = ["piCommand", "claudeCommand", "codexCommand", "agyCommand"];
 
 const ENVIRONMENT_SETTINGS = [
   ["PI_JOURNAL_SUMMARY_BACKEND", "summaryBackend"],
   ["PI_JOURNAL_CLAUDE_COMMAND", "claudeCommand"],
+  ["PI_JOURNAL_CODEX_COMMAND", "codexCommand"],
+  ["PI_JOURNAL_AGY_COMMAND", "agyCommand"],
   ["PI_JOURNAL_DIR", "cacheDirectory"],
   ["PI_JOURNAL_DAILY_DIR", "dailyDirectory"],
   ["PI_JOURNAL_DAILY_HEADER", "dailyHeader"],
@@ -24,6 +38,8 @@ const ENVIRONMENT_SETTINGS = [
   ["PI_JOURNAL_PI_COMMAND", "piCommand"],
   ["PI_CODING_AGENT_SESSION_DIR", "sessionDirectory"],
   ["PI_JOURNAL_CLAUDE_SESSION_DIR", "claudeSessionDirectory"],
+  ["PI_JOURNAL_CODEX_SESSION_DIR", "codexSessionDirectory"],
+  ["PI_JOURNAL_AGY_SESSION_DIR", "agySessionDirectory"],
 ];
 
 function expandPath(value, home) {
@@ -56,9 +72,13 @@ function defaults({ env = process.env, home = homedir() } = {}) {
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     sessionDirectory: path.join(expandPath(agentDirectory, home), "sessions"),
     claudeSessionDirectory: undefined,
+    codexSessionDirectory: undefined,
+    agySessionDirectory: undefined,
     summaryBackend: "auto",
     piCommand: "pi",
     claudeCommand: "claude",
+    codexCommand: "codex",
+    agyCommand: "agy",
     concurrency: DEFAULT_CONCURRENCY,
     autoCapture: false,
   };
@@ -100,25 +120,35 @@ export function validateSettings(settings, { requirePaths = false, home = homedi
     }
     if (settings[key]) settings[key] = expandPath(settings[key].trim(), home);
   }
-  // undefined finds Claude Code's default folder when it exists; false turns Claude Code history off.
-  if (settings.claudeSessionDirectory !== undefined && settings.claudeSessionDirectory !== false) {
-    if (typeof settings.claudeSessionDirectory !== "string" || !settings.claudeSessionDirectory.trim()) {
-      throw new Error("claudeSessionDirectory must be a non-empty path, or false to turn Claude Code history off");
+  // undefined finds the default history folder when it exists; false turns that tool's history off.
+  for (const [key, label] of OPTIONAL_SESSION_DIRS) {
+    if (settings[key] !== undefined && settings[key] !== false) {
+      if (typeof settings[key] !== "string" || !settings[key].trim()) {
+        throw new Error(`${key} must be a non-empty path, or false to turn ${label} history off`);
+      }
+      settings[key] = expandPath(settings[key].trim(), home);
     }
-    settings.claudeSessionDirectory = expandPath(settings.claudeSessionDirectory.trim(), home);
   }
   if (settings.summaryBackend !== undefined) {
     const backend = typeof settings.summaryBackend === "string" ? settings.summaryBackend.trim().toLowerCase() : "";
-    if (!SUMMARY_BACKENDS.includes(backend)) throw new Error("summaryBackend must be auto, pi, or claude");
+    if (!SUMMARY_BACKENDS.includes(backend)) throw new Error("summaryBackend must be auto, pi, claude, codex, or agy");
     settings.summaryBackend = backend;
   }
   // "auto" decides the backend when a summary starts, so a model is checked against its own format for now.
-  const claude = settings.summaryBackend === "claude";
-  const claudeModel = claude || (settings.summaryBackend === "auto" && !String(settings.model).includes("/"));
+  const backend = settings.summaryBackend;
+  const nonPiBackend = backend === "claude" || backend === "codex" || backend === "agy";
+  const plainModel = nonPiBackend || (backend === "auto" && !String(settings.model).includes("/"));
   if (settings.model !== undefined) {
-    if (claudeModel) {
-      if (typeof settings.model !== "string" || !CLAUDE_MODEL_PATTERN.test(settings.model.trim())) {
-        throw new Error("model must be a Claude Code alias such as haiku or sonnet, or a full model name");
+    if (plainModel) {
+      if (typeof settings.model !== "string" || !MODEL_NAME_PATTERN.test(settings.model.trim())) {
+        const message = backend === "claude"
+          ? "model must be a Claude Code alias such as haiku or sonnet, or a full model name"
+          : backend === "codex"
+            ? "model must be a Codex model name such as gpt-5.4 or o3"
+            : backend === "agy"
+              ? "model must be an Agy model name such as gemini-4-neon"
+              : "model must be a model name or provider/model";
+        throw new Error(message);
       }
       settings.model = settings.model.trim();
     } else {
@@ -138,8 +168,10 @@ export function validateSettings(settings, { requirePaths = false, home = homedi
     if (!["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(level)) {
       throw new Error("thinkingLevel must be default, off, minimal, low, medium, high, xhigh, or max");
     }
-    if (claude && level !== "default" && !CLAUDE_EFFORT_LEVELS.includes(level)) {
-      throw new Error("With Claude Code, thinkingLevel must be default, low, medium, high, xhigh, or max");
+    const allowed = BACKEND_EFFORT_LEVELS[backend];
+    if (allowed && level !== "default" && !allowed.includes(level)) {
+      const label = backend === "claude" ? "Claude Code" : backend === "codex" ? "Codex" : "Agy";
+      throw new Error(`With ${label}, thinkingLevel must be default, ${allowed.slice(0, -1).join(", ")}, or ${allowed.at(-1)}`);
     }
     settings.thinkingLevel = level === "default" ? undefined : level;
   }
@@ -155,7 +187,9 @@ export function validateSettings(settings, { requirePaths = false, home = homedi
     throw new Error("autoCapture must be a boolean");
   }
   settings.claudeCommand ??= "claude";
-  for (const key of ["piCommand", "claudeCommand"]) {
+  settings.codexCommand ??= "codex";
+  settings.agyCommand ??= "agy";
+  for (const key of COMMAND_KEYS) {
     const command = settings[key];
     if (typeof command !== "string" || !command.trim() || /[\r\n]/.test(command)) {
       throw new Error(`${key} must be a command or executable path`);
@@ -221,9 +255,13 @@ export async function saveSettings(settings, filePath = settings.filePath || set
     timeZone: settings.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     sessionDirectory: settings.sessionDirectory,
     claudeSessionDirectory: settings.claudeSessionDirectory,
+    codexSessionDirectory: settings.codexSessionDirectory,
+    agySessionDirectory: settings.agySessionDirectory,
     summaryBackend: settings.summaryBackend || "auto",
     piCommand: settings.piCommand || "pi",
     claudeCommand: settings.claudeCommand || "claude",
+    codexCommand: settings.codexCommand || "codex",
+    agyCommand: settings.agyCommand || "agy",
     concurrency: settings.concurrency ?? DEFAULT_CONCURRENCY,
     autoCapture: settings.autoCapture === true,
     ...(settings.model ? { model: settings.model } : {}),

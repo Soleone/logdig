@@ -48,10 +48,14 @@ test("auto uses Pi when Pi is installed, Claude Code when only it is, and pinned
   await chmod(installed, 0o755);
   const missing = path.join(root, "missing");
 
-  assert.equal(await resolveSummaryBackend({ summaryBackend: "auto", piCommand: installed, claudeCommand: installed }), "pi");
-  assert.equal(await resolveSummaryBackend({ summaryBackend: "auto", piCommand: missing, claudeCommand: installed }), "claude");
-  assert.equal(await resolveSummaryBackend({ summaryBackend: "auto", piCommand: missing, claudeCommand: missing }), "pi", "with neither installed, Pi's existing error still explains what to do");
+  assert.equal(await resolveSummaryBackend({ summaryBackend: "auto", piCommand: installed, claudeCommand: installed, codexCommand: installed, agyCommand: installed }), "pi");
+  assert.equal(await resolveSummaryBackend({ summaryBackend: "auto", piCommand: missing, claudeCommand: installed, codexCommand: installed, agyCommand: installed }), "claude");
+  assert.equal(await resolveSummaryBackend({ summaryBackend: "auto", piCommand: missing, claudeCommand: missing, codexCommand: installed, agyCommand: installed }), "codex");
+  assert.equal(await resolveSummaryBackend({ summaryBackend: "auto", piCommand: missing, claudeCommand: missing, codexCommand: missing, agyCommand: installed }), "agy");
+  assert.equal(await resolveSummaryBackend({ summaryBackend: "auto", piCommand: missing, claudeCommand: missing, codexCommand: missing, agyCommand: missing }), "pi", "with none installed, Pi's existing error still explains what to do");
   assert.equal(await resolveSummaryBackend({ summaryBackend: "claude", piCommand: installed, claudeCommand: missing }), "claude");
+  assert.equal(await resolveSummaryBackend({ summaryBackend: "codex", piCommand: installed, codexCommand: missing }), "codex");
+  assert.equal(await resolveSummaryBackend({ summaryBackend: "agy", piCommand: installed, agyCommand: missing }), "agy");
 });
 
 test("command availability checks executable paths and bare names on PATH", async (t) => {
@@ -108,7 +112,13 @@ process.stdin.on("end", () => {
     sessionDirectory: path.join(root, "pi-sessions"), piCommand: fakePi, claudeCommand: path.join(root, "no-claude"),
   }, filePath);
 
-  const result = await runCli(["backfill", "3"], { ...process.env, LOGDIG_CONFIG_PATH: filePath, CLAUDE_CONFIG_DIR: path.join(root, "claude-config") });
+  const result = await runCli(["backfill", "3"], {
+    ...process.env,
+    LOGDIG_CONFIG_PATH: filePath,
+    CLAUDE_CONFIG_DIR: path.join(root, "claude-config"),
+    CODEX_HOME: path.join(root, "codex-home"),
+    AGY_DATA_DIR: path.join(root, "agy-data"),
+  });
 
   assert.equal(result.code, 0, result.stderr);
   assert.match(result.stdout, /Saved: 2 summaries created/);

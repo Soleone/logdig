@@ -5,9 +5,9 @@ import { fileURLToPath } from "node:url";
 import { listJournaledSessions, summaryCachePolicy } from "../src/journal.js";
 import { collectSessions, parseBackfillArgument, writeSessions } from "../src/session-runner.js";
 import { createSummaryClient, resolveSummaryBackend, summaryBackendFor } from "../src/summary-backends.js";
-import { claudeHistoryDirectory } from "../src/session-sources.js";
+import { historyDirectories, SESSION_CODECS } from "../src/session-sources.js";
 import { spawnCommand } from "../src/command-process.js";
-import { environmentOverrides, loadSettings, validateSettings } from "../src/settings.js";
+import { environmentOverrides, loadSettings, SUMMARY_BACKENDS, validateSettings } from "../src/settings.js";
 import { checkDirectory } from "../src/directories.js";
 import { configureLogDig } from "../src/setup.js";
 import { editConfig } from "../src/config-menu.js";
@@ -87,17 +87,21 @@ async function doctor() {
   const settings = await loadSettings();
   const backendName = await resolveSummaryBackend(settings);
   const backend = summaryBackendFor({ summaryBackend: backendName });
-  const claudeDirectory = await claudeHistoryDirectory(settings);
+  const directories = await historyDirectories(settings);
+  const optionalSources = SESSION_CODECS.filter((codec) => codec.directorySetting !== "sessionDirectory");
+  const historyLabels = new Set(SESSION_CODECS.map((codec) => codec.label));
   let issues = 0;
   let warnings = 0;
   const checks = [
     ["Session history", settings.sessionDirectory, false],
-    ...(claudeDirectory ? [["Claude Code history", claudeDirectory, false]] : []),
+    ...optionalSources
+      .filter((codec) => directories[codec.directorySetting])
+      .map((codec) => [codec.label, directories[codec.directorySetting], false]),
     ["Summary cache", settings.cacheDirectory, true],
     ["Daily notes", settings.dailyDirectory, true],
   ];
   const statusWidth = statusPrefixWidth();
-  const labelWidth = Math.max(...checks.map(([label]) => label.length), backend.label.length, "Claude Code history".length);
+  const labelWidth = Math.max(...checks.map(([label]) => label.length), ...optionalSources.map((codec) => codec.label.length), backend.label.length);
   const valueColumn = statusWidth + labelWidth + 2;
   const formatLabel = (label, prefixWidth = statusWidth) => `${label}:${" ".repeat(valueColumn - prefixWidth - label.length - 1)}`;
 
@@ -115,7 +119,7 @@ async function doctor() {
       const result = await checkDirectory(directory, { writable, allowMissing: writable });
       console.log(`${statusPrefix("ok")}${formatLabel(label)}${directory}${result.exists ? "" : " (will be created on a real backfill)"}`);
     } catch (error) {
-      if ((label === "Session history" || label === "Claude Code history") && error.code === "ENOENT") {
+      if (historyLabels.has(label) && error.code === "ENOENT") {
         const hint = label === "Session history"
           ? `Start a saved Pi session, or choose its location with '${commandName} init'.`
           : `Check the folder with '${commandName} config', or set it to off.`;
@@ -128,10 +132,14 @@ async function doctor() {
     }
   }
 
-  if (!claudeDirectory && settings.claudeSessionDirectory !== false) {
-    console.log(`${statusPrefix("ok")}${formatLabel("Claude Code history")}none found, so skipped`);
-  } else if (settings.claudeSessionDirectory === false) {
-    console.log(`${statusPrefix("ok")}${formatLabel("Claude Code history")}off`);
+  for (const codec of optionalSources) {
+    const resolved = directories[codec.directorySetting];
+    const configured = settings[codec.directorySetting];
+    if (!resolved && configured !== false) {
+      console.log(`${statusPrefix("ok")}${formatLabel(codec.label)}none found, so skipped`);
+    } else if (configured === false) {
+      console.log(`${statusPrefix("ok")}${formatLabel(codec.label)}off`);
+    }
   }
   try {
     const version = await runCommand(settings[backend.commandSetting], backend.versionArgs);
@@ -172,7 +180,7 @@ async function backfill(args) {
       force = true;
     } else if (arg === "--agent") {
       selectedAgent = args[++index];
-      if (!selectedAgent || selectedAgent.startsWith("-")) throw new Error("--agent requires auto, pi, or claude");
+      if (!selectedAgent || selectedAgent.startsWith("-")) throw new Error("--agent requires auto, pi, claude, codex, or agy");
     } else if (arg.startsWith("--agent=")) {
       selectedAgent = arg.slice("--agent=".length);
     } else if (arg === "--model" || arg === "-m") {
@@ -192,10 +200,10 @@ async function backfill(args) {
       throw new Error(`Unknown backfill argument: ${arg}. Run '${commandName} backfill --help'.`);
     }
   }
-  // --agent chooses Pi or Claude Code for this run only. The saved summaryBackend is left unchanged.
+  // --agent chooses the summary backend for this run only. The saved summaryBackend is left unchanged.
   if (selectedAgent !== undefined) {
     selectedAgent = selectedAgent.trim().toLowerCase();
-    if (!["auto", "pi", "claude"].includes(selectedAgent)) throw new Error("--agent requires auto, pi, or claude");
+    if (!SUMMARY_BACKENDS.includes(selectedAgent)) throw new Error("--agent requires auto, pi, claude, codex, or agy");
   }
   const backendName = await resolveSummaryBackend({ ...settings, summaryBackend: selectedAgent || settings.summaryBackend });
   const backend = summaryBackendFor({ summaryBackend: backendName });
@@ -219,11 +227,11 @@ async function backfill(args) {
   console.log(dryRun
     ? "Dry run: no model requests, no file changes, and no folders created."
     : `Selected, redacted history is sent to your ${backend.label} model for missing summaries; provider charges may apply.`);
-  const found = await collectSessions({ sessionDirectory: settings.sessionDirectory, claudeSessionDirectory: await claudeHistoryDirectory(settings), timeZone: settings.timeZone, days: range.days, skipToday });
+  const found = await collectSessions({ ...(await historyDirectories(settings)), timeZone: settings.timeZone, days: range.days, skipToday });
   console.log(`\nFound ${found.sessions.length} saved session${found.sessions.length === 1 ? "" : "s"}${found.firstDate ? ` to check for ${found.firstDate} through ${found.lastDate}` : skipToday ? ` to check through ${found.lastDate}` : ""}.`);
   if (found.sessions.length === 0) {
     console.log(`No saved sessions found. History folder: ${settings.sessionDirectory}`);
-    console.log(`If you have saved history elsewhere, choose it in '${commandName} init' (advanced settings). Otherwise, start a Pi or Claude Code session first.`);
+    console.log(`If you have saved history elsewhere, choose it in '${commandName} init' (advanced settings). Otherwise, start a Pi, Claude Code, Codex, or Agy session first.`);
     if (found.warnings.length) {
       console.warn(found.warnings.join("\n"));
       process.exitCode = 1;
@@ -306,8 +314,7 @@ async function status(args) {
   const settings = await loadSettings();
   requireJournalPaths(settings);
   const found = await collectSessions({
-    sessionDirectory: settings.sessionDirectory,
-    claudeSessionDirectory: await claudeHistoryDirectory(settings),
+    ...(await historyDirectories(settings)),
     timeZone: settings.timeZone,
     days: range.days,
     skipToday,
@@ -420,8 +427,8 @@ function helpText() {
     "  logdig backfill [N|all] [--dry-run] [--skip-today] [--force]",
     "                                      saves missing summaries; existing ones are kept",
     "                                      --force rewrites saved summaries for the selected days",
-    "                                      [--agent auto|pi|claude]",
-    "                                      --agent picks Pi or Claude Code for this run only",
+    "                                      [--agent auto|pi|claude|codex|agy]",
+    "                                      --agent picks Pi, Claude Code, Codex, or Agy for this run only",
     "                                      [--model provider/model|default]",
     "                                      [--thinking default|off|minimal|low|medium|high|xhigh|max]",
     "                                      journal saved sessions (default: last 3 days)",

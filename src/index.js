@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { JOURNAL_SYSTEM_PROMPT, summaryCachePolicy } from "./journal.js";
-import { claudeHistoryDirectory } from "./session-sources.js";
+import { historyDirectories } from "./session-sources.js";
 import { collectSessions, parseBackfillArgument, writeSessions } from "./session-runner.js";
 import { loadSettings } from "./settings.js";
 import { progressStatus } from "./cli-status.js";
@@ -84,7 +84,7 @@ async function runBackfill(ctx, argument) {
   const settings = await journalSettings();
   const args = argument.split(/\s+/).filter(Boolean);
   if (args.some((arg) => arg === "--agent" || arg.startsWith("--agent="))) {
-    throw new Error("/journal always uses Pi. Use 'logdig backfill --agent claude' in a terminal for Claude Code");
+    throw new Error("/journal always uses Pi. Use 'logdig backfill --agent <pi|claude|codex|agy>' in a terminal for another backend");
   }
   const dryRun = args.includes("--dry-run");
   const force = args.includes("--force");
@@ -93,8 +93,7 @@ async function runBackfill(ctx, argument) {
   const range = parseBackfillArgument(rangeArgs[0]);
   notify(ctx, dryRun ? "LogDig preview: no model requests or file changes." : "LogDig: checking recent sessions. Only missing summaries need model requests.");
   const found = await collectSessions({
-    sessionDirectory: settings.sessionDirectory,
-    claudeSessionDirectory: await claudeHistoryDirectory(settings),
+    ...(await historyDirectories(settings)),
     timeZone: settings.timeZone,
     days: range.days,
     currentSession: currentSession(ctx),
@@ -191,8 +190,7 @@ export default function (pi) {
       const settings = requireJournalSettings(savedSettings);
       notify(ctx, "LogDig: capturing recent sessions before shutdown. New summaries may take a few minutes.");
       const found = await collectSessions({
-        sessionDirectory: settings.sessionDirectory,
-        claudeSessionDirectory: await claudeHistoryDirectory(settings),
+        ...(await historyDirectories(settings)),
         timeZone: settings.timeZone,
         days: 2,
         currentSession: currentSession(ctx),

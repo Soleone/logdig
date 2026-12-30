@@ -393,9 +393,15 @@ async function readMarkdownIfPresent(filePath) {
   }
 }
 
+const DEFAULT_BACKEND_MODELS = {
+  claude: "Claude Code default",
+  codex: "Codex default",
+  agy: "Agy default",
+};
+
 export function summaryCachePolicy(settings) {
   return {
-    model: settings.model || (settings.summaryBackend === "claude" ? "Claude Code default" : "Pi default"),
+    model: settings.model || DEFAULT_BACKEND_MODELS[settings.summaryBackend] || "Pi default",
     ...(settings.thinkingLevel !== undefined ? { thinkingLevel: settings.thinkingLevel } : {}),
   };
 }

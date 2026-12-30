@@ -53,7 +53,7 @@ process.stdin.on("end", () => {
   const filePath = path.join(root, "settings.json");
   await saveSettings({
     cacheDirectory: path.join(root, "vault", "LogDig"), dailyDirectory: path.join(root, "vault", "Daily"), timeZone: "UTC",
-    sessionDirectory: path.join(root, "pi-sessions"), claudeSessionDirectory: false, piCommand: fakePi, summaryBackend: "pi",
+    sessionDirectory: path.join(root, "pi-sessions"), claudeSessionDirectory: false, codexSessionDirectory: false, agySessionDirectory: false, piCommand: fakePi, summaryBackend: "pi",
   }, filePath);
   const env = { ...process.env, LOGDIG_CONFIG_PATH: filePath };
 

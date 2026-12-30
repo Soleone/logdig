@@ -1,7 +1,9 @@
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { agySessionFromJsonl, loadAgyMetadata } from "./agy-transcript.js";
 import { claudeSessionFromJsonl, withoutSharedRecords } from "./claude-transcript.js";
+import { codexSessionFromJsonl } from "./codex-transcript.js";
 import { sessionFromJsonl } from "./transcript.js";
 
 // A codec reads one folder of saved coding-agent sessions and returns the session
@@ -11,28 +13,74 @@ import { sessionFromJsonl } from "./transcript.js";
 export const SESSION_CODECS = [
   {
     agent: "pi",
+    label: "Session history",
     directorySetting: "sessionDirectory",
     parse: sessionFromJsonl,
     missingWarning: (directory) => `Pi history folder not found: ${directory}. Start a saved Pi session or check the history path with 'logdig init'.`,
   },
   {
     agent: "claude-code",
+    label: "Claude Code history",
     directorySetting: "claudeSessionDirectory",
     parse: claudeSessionFromJsonl,
     collapse: withoutSharedRecords,
     missingWarning: (directory) => `Claude Code history folder not found: ${directory}. Check it with 'logdig config', or set it to off.`,
   },
+  {
+    agent: "codex",
+    label: "Codex history",
+    directorySetting: "codexSessionDirectory",
+    parse: codexSessionFromJsonl,
+    missingWarning: (directory) => `Codex history folder not found: ${directory}. Check it with 'logdig config', or set it to off.`,
+  },
+  {
+    agent: "agy",
+    label: "Agy history",
+    directorySetting: "agySessionDirectory",
+    matchFile: (filePath, fileName) => fileName === "transcript.jsonl" && !filePath.split(path.sep).includes("chunks"),
+    prepareDirectory: loadAgyMetadata,
+    parse: agySessionFromJsonl,
+    missingWarning: (directory) => `Agy history folder not found: ${directory}. Check it with 'logdig config', or set it to off.`,
+  },
 ];
 
-// The Claude Code folder to read, or undefined when it is off or absent. An explicit folder is returned
-// even if missing, so the user hears about it. The default folder is skipped silently when absent.
-export async function claudeHistoryDirectory(settings, { env = process.env } = {}) {
-  if (settings.claudeSessionDirectory === false) return undefined;
-  if (settings.claudeSessionDirectory) return settings.claudeSessionDirectory;
-  const directory = path.join(env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude"), "projects");
+// Resolves an optional history folder: false turns it off, an explicit path is returned even if
+// missing (so the user hears about it), and the default folder is skipped silently when absent.
+async function optionalHistoryDirectory(configured, defaultDirectory) {
+  if (configured === false) return undefined;
+  if (configured) return configured;
   try {
-    return (await stat(directory)).isDirectory() ? directory : undefined;
+    return (await stat(defaultDirectory)).isDirectory() ? defaultDirectory : undefined;
   } catch {
     return undefined;
   }
+}
+
+export async function claudeHistoryDirectory(settings, { env = process.env, home = homedir() } = {}) {
+  const defaultDirectory = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "projects");
+  return optionalHistoryDirectory(settings.claudeSessionDirectory, defaultDirectory);
+}
+
+export async function codexHistoryDirectory(settings, { env = process.env, home = homedir() } = {}) {
+  const defaultDirectory = path.join(env.CODEX_HOME || path.join(home, ".codex"), "sessions");
+  return optionalHistoryDirectory(settings.codexSessionDirectory, defaultDirectory);
+}
+
+export async function agyHistoryDirectory(settings, { env = process.env, home = homedir() } = {}) {
+  const defaultDirectory = path.join(env.AGY_DATA_DIR || path.join(home, ".gemini", "antigravity-cli"), "brain");
+  return optionalHistoryDirectory(settings.agySessionDirectory, defaultDirectory);
+}
+
+export async function historyDirectories(settings, options = {}) {
+  const [claudeSessionDirectory, codexSessionDirectory, agySessionDirectory] = await Promise.all([
+    claudeHistoryDirectory(settings, options),
+    codexHistoryDirectory(settings, options),
+    agyHistoryDirectory(settings, options),
+  ]);
+  return {
+    sessionDirectory: settings.sessionDirectory,
+    claudeSessionDirectory,
+    codexSessionDirectory,
+    agySessionDirectory,
+  };
 }

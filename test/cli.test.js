@@ -59,6 +59,8 @@ else {
     timeZone: "UTC",
     sessionDirectory,
     claudeSessionDirectory: false,
+    codexSessionDirectory: false,
+    agySessionDirectory: false,
     piCommand,
     model: "test/fake",
     autoCapture: false,
@@ -66,8 +68,15 @@ else {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !key.startsWith("PI_JOURNAL_") && !key.startsWith("LOGDIG_") && key !== "PI_CODING_AGENT_SESSION_DIR",
   ));
-  // Keeps tests off the real ~/.claude folder, which backfill reads automatically.
-  Object.assign(env, { LOGDIG_CONFIG_PATH: filePath, PI_CODING_AGENT_DIR: path.join(root, "pi"), CLAUDE_CONFIG_DIR: path.join(root, "claude-config"), PI_OFFLINE: "1" });
+  // Keeps tests off the real ~/.claude, ~/.codex, and ~/.gemini folders, which backfill reads automatically.
+  Object.assign(env, {
+    LOGDIG_CONFIG_PATH: filePath,
+    PI_CODING_AGENT_DIR: path.join(root, "pi"),
+    CLAUDE_CONFIG_DIR: path.join(root, "claude-config"),
+    CODEX_HOME: path.join(root, "codex-home"),
+    AGY_DATA_DIR: path.join(root, "agy-data"),
+    PI_OFFLINE: "1",
+  });
   if (configured) await saveSettings(settings, filePath);
   else env.PI_JOURNAL_PI_COMMAND = piCommand;
   return { root, env, filePath, settings, callsPath };
@@ -803,9 +812,15 @@ test("--agent picks Pi or Claude Code for one run, checks the model and thinking
   const wrongThinking = await runCli(["backfill", "1", "--dry-run", "--agent=claude", "--model=haiku", "--thinking", "off"], w.env);
   assert.equal(wrongThinking.code, 1);
   assert.match(wrongThinking.stderr, /With Claude Code, thinkingLevel must be/);
-  const unknown = await runCli(["backfill", "1", "--dry-run", "--agent", "codex"], w.env);
+  const codex = await runCli(["backfill", "1", "--dry-run", "--agent", "codex", "--model", "gpt-5.4"], w.env);
+  assert.equal(codex.code, 0, codex.stderr);
+  assert.match(codex.stdout, /Agent: Codex \(from --agent\)/);
+  const agy = await runCli(["backfill", "1", "--dry-run", "--agent", "agy", "--model", "gemini-4-neon"], w.env);
+  assert.equal(agy.code, 0, agy.stderr);
+  assert.match(agy.stdout, /Agent: Agy \(from --agent\)/);
+  const unknown = await runCli(["backfill", "1", "--dry-run", "--agent", "unknown"], w.env);
   assert.equal(unknown.code, 1);
-  assert.match(unknown.stderr, /--agent requires auto, pi, or claude/);
+  assert.match(unknown.stderr, /--agent requires auto, pi, claude, codex, or agy/);
   assert.equal(await readFile(w.filePath, "utf8"), before);
   assert.deepEqual(await calls(w.callsPath), []);
 });
@@ -829,8 +844,8 @@ test("saved concurrency is shown by config and backfill without changing setting
 test("setup can clear a saved thinking override without changing the selected model", async (t) => {
   const w = await workspace(t);
   await saveSettings({ ...w.settings, thinkingLevel: "max" }, w.filePath);
-  // Summaries default to auto, so setup also asks for the Claude Code command.
-  const input = ["", "", "", "", "", "", "", "yes", "", "", "", "", "default", "", "no", "no", "yes"].join("\n") + "\n";
+  // Summaries default to auto, so setup also asks for Claude Code, Codex, and Agy commands.
+  const input = ["", "", "", "", "", "", "", "yes", "", "", "", "", "", "", "default", "", "no", "no", "yes"].join("\n") + "\n";
   const result = await runCli(["init"], w.env, { input });
   assert.equal(result.code, 0, result.stderr);
   const saved = await loadSettings({ filePath: w.filePath, env: {} });

@@ -40,7 +40,7 @@ function sessionEndTime(session) {
 // Subagent transcripts are work delegated by a session, not sessions the user ran.
 const SKIPPED_DIRECTORIES = new Set(["subagent-artifacts", "subagents"]);
 
-async function findSessionFiles(root, missingWarning) {
+async function findSessionFiles(root, missingWarning, matchFile) {
   const files = [];
   const warnings = [];
   const pending = [root];
@@ -63,7 +63,7 @@ async function findSessionFiles(root, missingWarning) {
       if (entry.isDirectory()) {
         if (!SKIPPED_DIRECTORIES.has(entry.name)) pending.push(fullPath);
       } else if (entry.isFile() && entry.name.endsWith(".jsonl") && entry.name !== "session.jsonl") {
-        files.push(fullPath);
+        if (!matchFile || matchFile(fullPath, entry.name)) files.push(fullPath);
       }
     }
   }
@@ -71,8 +71,17 @@ async function findSessionFiles(root, missingWarning) {
   return { files, warnings };
 }
 
-export async function collectSessions({ sessionDirectory, claudeSessionDirectory, timeZone, days, currentSession, skipToday = false }) {
-  const folders = { sessionDirectory, claudeSessionDirectory };
+export async function collectSessions({
+  sessionDirectory,
+  claudeSessionDirectory,
+  codexSessionDirectory,
+  agySessionDirectory,
+  timeZone,
+  days,
+  currentSession,
+  skipToday = false,
+}) {
+  const folders = { sessionDirectory, claudeSessionDirectory, codexSessionDirectory, agySessionDirectory };
   const warnings = [];
   const currentId = currentSession?.header.id;
   const currentPath = currentSession?.sourcePath;
@@ -87,8 +96,9 @@ export async function collectSessions({ sessionDirectory, claudeSessionDirectory
   for (const codec of SESSION_CODECS) {
     const directory = folders[codec.directorySetting];
     if (!directory) continue;
-    const found = await findSessionFiles(directory, codec.missingWarning(directory));
+    const found = await findSessionFiles(directory, codec.missingWarning(directory), codec.matchFile);
     warnings.push(...found.warnings);
+    const metadata = found.files.length && codec.prepareDirectory ? await codec.prepareDirectory(directory) : undefined;
     const parsed = [];
 
     for (const file of found.files) {
@@ -97,7 +107,7 @@ export async function collectSessions({ sessionDirectory, claudeSessionDirectory
       try {
         const fileStat = await stat(file);
         if (modifiedAfter && fileStat.mtimeMs < modifiedAfter) continue;
-        const session = codec.parse(await readFile(file, "utf8"), file);
+        const session = codec.parse(await readFile(file, "utf8"), file, metadata);
         if (session.header.id === currentId || seen.has(session.header.id)) continue;
         seen.add(session.header.id);
         parsed.push({ ...session, agent: codec.agent });

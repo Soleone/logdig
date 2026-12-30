@@ -15,7 +15,7 @@ function yesNo(value) {
 export async function configureLogDig(settings, commandName = "logdig") {
   console.log([
     "LogDig setup",
-    "A small work journal from your Pi and Claude Code sessions, in the notes you already use.",
+    "A small work journal from your Pi, Claude Code, Codex, and Agy sessions, in the notes you already use.",
     "",
     "Press Enter to keep a default. Ctrl+C leaves your settings unchanged.",
     "No history is summarized and no daily notes are written during setup.",
@@ -78,10 +78,10 @@ export async function configureLogDig(settings, commandName = "logdig") {
     const timeZone = await ask("Timezone", settings.timeZone, (value) => field("timeZone", value));
 
     console.log("\n2. Summaries and privacy");
-    console.log("Claude Code sessions are included automatically when ~/.claude/projects exists. Turn them off in 'config' if you don't want them.");
-    console.log("auto summarizes with Pi when it is installed, and with Claude Code otherwise. Choose pi or claude to pin one.");
+    console.log("Claude Code, Codex, and Agy sessions are included automatically when their default folders exist. Turn any off in 'config'.");
+    console.log("auto summarizes with the first installed backend (Pi, Claude Code, Codex, Agy). Choose one to pin it.");
     const previousBackend = settings.summaryBackend || "auto";
-    const summaryBackend = await ask("Summarize with (auto/pi/claude)", previousBackend,
+    const summaryBackend = await ask("Summarize with (auto/pi/claude/codex/agy)", previousBackend,
       (value) => validateSettings({ ...settings, summaryBackend: value, model: undefined, thinkingLevel: undefined }).summaryBackend);
     if (summaryBackend !== previousBackend) {
       // Model and thinking names differ between backends, so the old overrides are cleared.
@@ -94,20 +94,32 @@ export async function configureLogDig(settings, commandName = "logdig") {
     console.log(`Thinking: ${settings.thinkingLevel || "default (no LogDig override)"}`);
     console.log(`Parallel sessions: ${settings.concurrency}`);
     const advanced = await ask(`Change history folder, ${backend.label} command, model, thinking level, or concurrency? (yes/no)`, "no", yesNo);
-    let { sessionDirectory, piCommand, claudeCommand, model, thinkingLevel, concurrency } = settings;
+    let { sessionDirectory, piCommand, claudeCommand, codexCommand, agyCommand, model, thinkingLevel, concurrency } = settings;
     if (advanced) {
       sessionDirectory = await ask("Pi session-history folder", sessionDirectory,
         (value) => folder("sessionDirectory", value, false));
-      if (summaryBackend !== "claude") {
+      if (summaryBackend === "auto" || summaryBackend === "pi") {
         piCommand = await ask("Pi executable", piCommand, (value) => field("piCommand", value));
       }
-      if (summaryBackend !== "pi") {
+      if (summaryBackend === "auto" || summaryBackend === "claude") {
         claudeCommand = await ask("Claude Code command", claudeCommand, (value) => field("claudeCommand", value));
+      }
+      if (summaryBackend === "auto" || summaryBackend === "codex") {
+        codexCommand = await ask("Codex command", codexCommand, (value) => field("codexCommand", value));
+      }
+      if (summaryBackend === "auto" || summaryBackend === "agy") {
+        agyCommand = await ask("Agy command", agyCommand, (value) => field("agyCommand", value));
       }
       model = await ask(`Model (${backend.modelHint}), or 'default'`, model || "default",
         (value) => value.toLowerCase() === "default" ? undefined : field("model", value));
       console.log("More thinking can help distinguish attempts from outcomes, but takes longer and may cost more. Support depends on the model.");
-      const thinkingChoices = summaryBackend === "claude" ? "default/low/medium/high/xhigh/max" : "default/off/minimal/low/medium/high/xhigh/max";
+      const thinkingChoices = summaryBackend === "claude"
+        ? "default/low/medium/high/xhigh/max"
+        : summaryBackend === "codex"
+          ? "default/off/minimal/low/medium/high/xhigh"
+          : summaryBackend === "agy"
+            ? "default/off/low/medium/high/xhigh/max"
+            : "default/off/minimal/low/medium/high/xhigh/max";
       thinkingLevel = await ask(`Thinking level (${thinkingChoices})`, thinkingLevel || "default",
         (value) => field("thinkingLevel", value));
       console.log("Independent sessions run in parallel. Use 1 for sequential processing or to reduce provider rate-limit pressure.");
@@ -119,7 +131,8 @@ export async function configureLogDig(settings, commandName = "logdig") {
     const autoCapture = await ask("Capture on Pi shutdown? (yes/no)", settings.autoCapture ? "yes" : "no", yesNo);
     installExtension = await ask("Install the Pi extension for /journal? (yes/no)", "no", yesNo);
 
-    nextSettings = { ...settings, cacheDirectory, dailyDirectory, dailyHeader, dailyHeaderAnchor, dailySummary, timeZone, sessionDirectory, summaryBackend, piCommand, claudeCommand, model, thinkingLevel, concurrency, autoCapture };
+    nextSettings = { ...settings, cacheDirectory, dailyDirectory, dailyHeader, dailyHeaderAnchor, dailySummary, timeZone, sessionDirectory, summaryBackend, piCommand, claudeCommand, codexCommand, agyCommand, model, thinkingLevel, concurrency, autoCapture };
+    const backendCommand = backend.commandSetting ? nextSettings[backend.commandSetting] : undefined;
     console.log([
       "",
       "Ready to save",
@@ -129,7 +142,7 @@ export async function configureLogDig(settings, commandName = "logdig") {
       `  Summary:     ${dailySummary}, in ${timeZone}`,
       `  Cache:       ${path.join(cacheDirectory, "Sessions")}`,
       `  History:     ${sessionDirectory}`,
-      `  Summaries:   ${summaryBackend === "auto" ? `${backend.label}` : `${backend.label} (${summaryBackend === "claude" ? claudeCommand : piCommand})`}`,
+      `  Summaries:   ${summaryBackend === "auto" ? `${backend.label}` : `${backend.label} (${backendCommand})`}`,
       `  Model:       ${model || backend.defaultModelLabel}`,
       `  Thinking:    ${thinkingLevel || "default (no LogDig override)"}`,
       `  Parallel sessions: ${concurrency}`,

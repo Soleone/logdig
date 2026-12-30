@@ -37,7 +37,7 @@ test("each summary backend validates its own model and effort formats", () => {
   assert.throws(() => validateSettings({ ...base, summaryBackend: "pi", model: "haiku" }), /provider\/model format/);
   assert.equal(validateSettings({ ...base, summaryBackend: "pi", model: "openai/gpt-4.1" }).model, "openai/gpt-4.1");
   assert.equal(validateSettings({ ...base, summaryBackend: "Claude" }).summaryBackend, "claude");
-  assert.throws(() => validateSettings({ ...base, summaryBackend: "gemini" }), /summaryBackend must be auto, pi, or claude/);
+  assert.throws(() => validateSettings({ ...base, summaryBackend: "gemini" }), /summaryBackend must be auto, pi, claude, codex, or agy/);
   // auto cannot know the backend yet, so a model is accepted in either format and checked again when summaries start.
   assert.equal(validateSettings({ ...base, summaryBackend: "auto", model: "haiku" }).model, "haiku");
   assert.equal(validateSettings({ ...base, summaryBackend: "auto", model: "openai/gpt-4.1" }).model, "openai/gpt-4.1");
@@ -116,6 +116,7 @@ process.stdin.on("end", () => {
   await saveSettings({
     cacheDirectory: path.join(root, "vault", "LogDig"), dailyDirectory: path.join(root, "vault", "Daily"), timeZone: "UTC",
     sessionDirectory: path.join(root, "pi-empty"), claudeSessionDirectory: path.join(root, "claude", "projects"),
+    codexSessionDirectory: false, agySessionDirectory: false,
     summaryBackend: "claude", claudeCommand: fakeClaude, model: "haiku", thinkingLevel: "high",
     piCommand: path.join(root, "no-pi"),
   }, filePath);
