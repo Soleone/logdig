@@ -33,12 +33,32 @@ function quoteCmdArgument(value) {
   return `"${text}"`;
 }
 
-export function spawnCommand(command, args, options, { platform = process.platform, spawnProcess = spawn } = {}) {
-  if (platform !== "win32") return spawnProcess(command, args, options);
+const activeChildren = new Set();
 
-  const commandLine = [command, ...args].map(quoteCmdArgument).join(" ");
-  return spawnProcess(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/v:off", "/c", `"${commandLine}"`], {
-    ...options,
-    windowsVerbatimArguments: true,
-  });
+export function killActiveCommands(signal = "SIGTERM") {
+  for (const { child, detached } of activeChildren) {
+    try {
+      if (detached && child.pid) process.kill(-child.pid, signal);
+      else child.kill?.(signal);
+    } catch {
+      // Child already exited.
+    }
+  }
+}
+
+export function spawnCommand(command, args, options, { platform = process.platform, spawnProcess = spawn } = {}) {
+  const child = platform !== "win32"
+    ? spawnProcess(command, args, options)
+    : spawnProcess(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/v:off", "/c", `"${[command, ...args].map(quoteCmdArgument).join(" ")}"`], {
+      ...options,
+      windowsVerbatimArguments: true,
+    });
+  if (child?.once) {
+    const entry = { child, detached: Boolean(options?.detached && platform !== "win32") };
+    activeChildren.add(entry);
+    const remove = () => activeChildren.delete(entry);
+    child.once("close", remove);
+    child.once("error", remove);
+  }
+  return child;
 }

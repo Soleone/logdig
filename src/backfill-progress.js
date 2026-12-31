@@ -12,6 +12,7 @@ export function createBackfillProgress({ total, concurrency, dryRun = false, str
   let completed = 0;
   let panelRows = 0;
   let refreshTimer;
+  let stopping = false;
   let closed = false;
 
   function clearPanel() {
@@ -39,9 +40,10 @@ export function createBackfillProgress({ total, concurrency, dryRun = false, str
     }
     if (!activeCount && !waitingCount) return;
     const queued = total - completed - activeCount;
-    const overhead = 1 + Number(activeCount > 0) + Number(waitingCount > 0);
+    const overhead = 1 + Number(activeCount > 0) + Number(waitingCount > 0) + Number(stopping);
     const capacity = Math.max(0, Math.min(concurrency, (stream.rows || 24) - 2 - overhead));
     const lines = [`Progress: ${completed}/${total} complete · ${activeCount} active · ${queued} queued`];
+    if (stopping) lines.push("Wrapping up active summaries. Press Ctrl+C again to abort.");
     if (activeCount) {
       const hidden = Math.max(0, activeCount - capacity);
       lines.push(`Active sessions (stage elapsed${hidden ? `; ${hidden} not shown` : ""}):`);
@@ -110,6 +112,13 @@ export function createBackfillProgress({ total, concurrency, dryRun = false, str
     renderPanel();
   }
 
+  function onStopping() {
+    if (closed || stopping) return;
+    stopping = true;
+    if (live) renderPanel();
+    else stream.write("Wrapping up active summaries. Press Ctrl+C again to abort.\n");
+  }
+
   function close() {
     if (closed) return;
     clearPanel();
@@ -120,5 +129,5 @@ export function createBackfillProgress({ total, concurrency, dryRun = false, str
   }
 
   if (live) stream.on("resize", renderPanel);
-  return { onProgress, onSessionComplete, close };
+  return { onProgress, onSessionComplete, onStopping, close };
 }

@@ -12,6 +12,7 @@ const BOLD = "1";
 const DIM = "2";
 const RED = "31";
 const GREEN = "32";
+const YELLOW = "33";
 // Mid-tone 256-color values stay readable on light and dark terminals. Red is reserved for failures.
 const PROJECT_COLORS = ["71", "178", "75", "205", "208", "141", "44"].map((color) => `38;5;${color}`);
 const OTHER_PROJECTS_COLOR = "38;5;246";
@@ -71,6 +72,7 @@ export function createBackfillMap({
   let refreshTimer;
   let panelRows = 0;
   let lastFrame;
+  let stopping = false;
 
   const colorOf = (project) => projectColors.get(project) || OTHER_PROJECTS_COLOR;
 
@@ -79,7 +81,7 @@ export function createBackfillMap({
     if (period.state === "active" && !final) {
       return style(colorOf(period.project), Math.floor(now / BLINK_MS) % 2 ? symbols.waiting : symbols.active);
     }
-    if (period.state !== "done") return style(DIM, symbols.waiting);
+    if (period.state !== "done") return style(`${DIM};${colorOf(period.project)}`, symbols.waiting);
     const justFinished = !final && now - period.finishedAt < BLINK_MS;
     return style(justFinished ? BOLD : colorOf(period.project), symbols.done);
   }
@@ -133,6 +135,7 @@ export function createBackfillMap({
     parts.push(style(BOLD, dryRun ? `${checked}/${all.length} checked` : `${finished}/${all.length}`), style(DIM, formatElapsed(now - startedAt)));
     if (failed) parts.push(style(RED, `${failed} failed`));
     if (final) parts.push(checked === all.length ? style(GREEN, "finished") : style(RED, "stopped"));
+    else if (stopping) parts.push(style(YELLOW, "stopping"));
     return parts.join(style(DIM, " · "));
   }
 
@@ -146,9 +149,11 @@ export function createBackfillMap({
     return lines;
   }
 
-  function projectKey() {
-    const items = projects.slice(0, PROJECT_COLORS.length)
-      .map(({ project, count }) => ({ color: colorOf(project), text: `${clipToWidth(project, PROJECT_WIDTH)} ${count}` }));
+  function projectKey({ live = false } = {}) {
+    const items = projects.slice(0, PROJECT_COLORS.length).map(({ project, items: group }) => {
+      const progress = live ? `${group.filter((period) => period.state === "done").length}/${group.length}` : group.length;
+      return { color: colorOf(project), text: `${clipToWidth(project, PROJECT_WIDTH)} ${progress}` };
+    });
     const others = projects.length - items.length;
     if (others) items.push({ color: OTHER_PROJECTS_COLOR, text: `${others} more project${others === 1 ? "" : "s"}` });
     const lines = [];
@@ -165,20 +170,25 @@ export function createBackfillMap({
     return lines;
   }
 
+  const visibleWorkers = () => dryRun ? 0 : Math.min(concurrency, Math.max(1, Math.floor((stream.rows || 24) / 4)));
+  // Header, surrounding blank lines, the project key, optional workers, and the cursor's own line.
+  const mapCapacity = (keyLines, workers, extraLines = 0) => Math.max(1, (stream.rows || 24) - 4 - keyLines - (workers ? workers + 1 : 0) - extraLines);
+
   function finalFrame(now) {
     // Permanent output may scroll, but a map that never fit is left behind in its shortest form.
-    const groups = groupings.find((candidate) => lineCount(candidate) <= mapCapacity())
+    const key = projectKey();
+    const capacity = mapCapacity(key.length, 0);
+    const groups = groupings.find((candidate) => lineCount(candidate) <= capacity)
       || groupings.reduce((shortest, candidate) => lineCount(candidate) < lineCount(shortest) ? candidate : shortest);
-    return [headerLine(now, { final: true, shown: 1 }), "", ...mapLines(groups, now, { final: true, revealed: Infinity }), "", ...projectKey(), ...(dryRun ? ["", `  ${symbols.waiting} needs a summary   ${symbols.done} already summarized`] : [])];
+    return [headerLine(now, { final: true, shown: 1 }), "", ...mapLines(groups, now, { final: true, revealed: Infinity }), "", ...key, ...(dryRun ? ["", `  ${symbols.waiting} needs a summary   ${symbols.done} already summarized`] : [])];
   }
-
-  const visibleWorkers = () => dryRun ? 0 : Math.min(concurrency, Math.max(1, Math.floor((stream.rows || 24) / 4)));
-  // Header, two blank lines and the cursor's own line surround the map and the workers.
-  const mapCapacity = () => Math.max(1, (stream.rows || 24) - 4 - visibleWorkers());
 
   function liveFrame(now) {
     const shown = Math.min(1, (now - startedAt) / REVEAL_MS);
-    const capacity = mapCapacity();
+    const key = projectKey({ live: !dryRun });
+    const workers = visibleWorkers();
+    const notice = stopping ? ["", style(YELLOW, "  Wrapping up active summaries. Press Ctrl+C again to abort.")] : [];
+    const capacity = mapCapacity(key.length, workers, notice.length);
     const groups = groupings.find((candidate) => lineCount(candidate) <= capacity) || groupings[0];
     let lines = mapLines(groups, now, { final: false, revealed: Math.ceil(groups.length * shown) });
     if (lines.length > capacity) {
@@ -186,7 +196,7 @@ export function createBackfillMap({
       const start = lineCount(groups.slice(0, Math.max(0, unfinished)));
       lines = lines.slice(Math.min(start, lines.length - capacity)).slice(0, capacity);
     }
-    return [headerLine(now, { final: false, shown }), "", ...lines, "", ...workerLines(now, visibleWorkers())];
+    return [headerLine(now, { final: false, shown }), "", ...lines, "", ...key, ...(workers ? ["", ...workerLines(now, workers)] : []), ...notice];
   }
 
   function draw(lines) {
@@ -204,8 +214,8 @@ export function createBackfillMap({
     periods = new Map(planned.map(({ blockId, project, date }) => [blockId, { project: cleanText(project), date, state: "waiting" }]));
     const all = [...periods.values()];
     projects = [...Map.groupBy(all, (period) => period.project)]
-      .map(([project, items]) => ({ project, count: items.length }))
-      .sort((left, right) => right.count - left.count || left.project.localeCompare(right.project));
+      .map(([project, items]) => ({ project, items }))
+      .sort((left, right) => right.items.length - left.items.length || left.project.localeCompare(right.project));
     projectColors = new Map(projects.slice(0, PROJECT_COLORS.length).map(({ project }, index) => [project, PROJECT_COLORS[index]]));
     groupings = [groupPeriods(all, DAY, datesBetween(firstDate, lastDate)), groupPeriods(all, WEEK), groupPeriods(all, MONTH)];
     startedAt = Date.now();
@@ -234,6 +244,12 @@ export function createBackfillMap({
     }
   }
 
+  function onStopping() {
+    if (stopping) return;
+    stopping = true;
+    if (refreshTimer) redraw();
+  }
+
   function close() {
     if (!refreshTimer) return;
     clearInterval(refreshTimer);
@@ -243,5 +259,5 @@ export function createBackfillMap({
     stream.write("\x1b[?25h");
   }
 
-  return { onPlan, onProgress, close };
+  return { onPlan, onProgress, onStopping, close };
 }

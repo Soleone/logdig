@@ -328,6 +328,7 @@ export async function writeSessions(modelClient, sessions, settings, range = {})
     const plannedSnapshots = new Map();
     for (const [blockIndex, block] of blocks.entries()) {
       if (!selected.has(blockIndex)) continue;
+      if (range.stopSignal?.aborted) break;
       const blockProgress = {
         ...progress, blockId: block.blockId, blockIndex: blockIndex + 1, blockTotal: blocks.length,
         project: block.project, date: block.date, time: block.time, prerequisite: !blockInRange(block, range),
@@ -423,7 +424,7 @@ export async function writeSessions(modelClient, sessions, settings, range = {})
   let nextIndex = 0;
   const concurrency = Math.min(maxConcurrency, sessions.length);
   await Promise.all(Array.from({ length: concurrency }, async () => {
-    while (nextIndex < sessions.length) {
+    while (nextIndex < sessions.length && !range.stopSignal?.aborted) {
       const index = nextIndex++;
       await writeSession(sessions[index], index);
       range.onSessionComplete?.({ index: index + 1, total: sessions.length, sessionId: sessions[index].header.id });
@@ -432,6 +433,7 @@ export async function writeSessions(modelClient, sessions, settings, range = {})
 
   return {
     summariesCreated, summariesReused, entriesAppended, entriesUpdated, entriesSkipped, sessionsSkipped, blocksExcludedToday,
+    stopped: Boolean(range.stopSignal?.aborted),
     dates: [...dates].sort(), dailyPaths: [...dailyPaths].sort(),
     errors: results.flatMap((result) => result.errors),
     sessionResults: results.flatMap((result) => result.sessionResults),

@@ -62,7 +62,7 @@ const TYPING=1700,FINISHED_HOLD=3000,DETAIL_HOLD=3800;
 const $=(id)=>document.getElementById(id);
 // The artboard maps the CLI's terminal colors to tones that suit the scene.
 const colors={'38;5;71':'#6fd39a','38;5;178':'#f0c550','38;5;75':'#74b8ff','38;5;205':'#fb8ac3','38;5;208':'#ff9d52','38;5;141':'#bda3ff','38;5;44':'#55d8e0','38;5;246':'#a3b3ad'};
-const styles={'1':'color:#fff;font-weight:700','2':'color:#7f9c94','31':'color:#ff8f84','32':'color:#7fdca4',...Object.fromEntries(Object.entries(colors).map(([code,color])=>[code,`color:${color}`]))};
+const styles={'1':'color:#fff;font-weight:700','2':'color:#7f9c94','31':'color:#ff8f84','32':'color:#7fdca4',...Object.fromEntries(Object.entries(colors).flatMap(([code,color])=>[[code,`color:${color}`],[`2;${code}`,`color:${color};opacity:.45`]]))};
 function escapeHtml(value){return String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
 function ansiToHtml(line){
   let style='';

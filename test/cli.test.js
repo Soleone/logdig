@@ -36,6 +36,9 @@ else {
         while (!existsSync(process.env.LOGDIG_TEST_ORDERING_GATE)) await new Promise((resolve) => setTimeout(resolve, 10));
       } else appendFileSync(process.env.LOGDIG_TEST_ORDERING_GATE, "later session finished\\n");
     }
+    if (process.env.LOGDIG_TEST_HOLD_GATE) {
+      while (!existsSync(process.env.LOGDIG_TEST_HOLD_GATE)) await new Promise((resolve) => setTimeout(resolve, 10));
+    }
     const text = JSON.stringify({ small: "Improved the demo and verified its tests.", medium: "## Goal\\nImprove the demo.\\n\\n## Status\\nTests passed.", large: "Reviewed the demo, made the change, and ran its tests." });
     const usage = { input: 120, output: 30, cacheRead: 450, cacheWrite: 0, cost: { total: 0.025 } };
     for (const event of [
@@ -189,6 +192,50 @@ test("Ctrl+C cancels setup cleanly with no saved settings", { skip: process.plat
   });
   assert.notEqual(result.code, 0);
   await assert.rejects(readFile(w.filePath), { code: "ENOENT" });
+});
+
+test("first Ctrl+C wraps up active backfill summaries and second Ctrl+C aborts immediately", { skip: process.platform === "win32" }, async (t) => {
+  const w = await workspace(t);
+  await saveSettings({ ...w.settings, concurrency: 1 }, w.filePath);
+  const now = Date.now();
+  await addSession(w.settings, { id: "first-session", timestamp: now - 10_000 });
+  await addSession(w.settings, { id: "second-session", timestamp: now - 5_000 });
+
+  const gate = path.join(w.root, "release-first");
+  let signaled = false;
+  let released = false;
+  const graceful = await runCli(["backfill", "1"], { ...w.env, LOGDIG_TEST_HOLD_GATE: gate }, {
+    onOutput: (output, child) => {
+      if (!signaled && output.includes("Active [1/2]")) {
+        signaled = true;
+        child.kill("SIGINT");
+      } else if (!released && output.includes("Wrapping up active summaries")) {
+        released = true;
+        writeFile(gate, "go").catch(() => {});
+      }
+    },
+  });
+  assert.equal(graceful.code, 130, graceful.stderr);
+  assert.match(graceful.stdout, /Wrapping up active summaries\. Press Ctrl\+C again to abort\./);
+  assert.match(graceful.stdout, /Stopped early after wrapping up active summaries/);
+  assert.equal((await calls(w.callsPath)).length, 1);
+
+  const abortGate = path.join(w.root, "never-released");
+  let firstInterrupt = false;
+  let secondInterrupt = false;
+  const aborted = await runCli(["backfill", "1"], { ...w.env, LOGDIG_TEST_HOLD_GATE: abortGate }, {
+    onOutput: (output, child) => {
+      if (!firstInterrupt && output.includes("Active [2/2]")) {
+        firstInterrupt = true;
+        child.kill("SIGINT");
+      } else if (!secondInterrupt && output.includes("Wrapping up active summaries")) {
+        secondInterrupt = true;
+        child.kill("SIGINT");
+      }
+    },
+  });
+  assert.equal(aborted.signal, "SIGINT");
+  assert.doesNotMatch(aborted.stdout, /Stopped early after wrapping up/);
 });
 
 test("doctor reports every broken path and missing Pi in one pass", async (t) => {

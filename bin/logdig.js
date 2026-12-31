@@ -6,7 +6,7 @@ import { listJournaledSessions, summaryCachePolicy } from "../src/journal.js";
 import { collectSessions, parseBackfillArgument, writeSessions } from "../src/session-runner.js";
 import { createSummaryClient, resolveSummaryBackend, summaryBackendFor } from "../src/summary-backends.js";
 import { historyDirectories, SESSION_CODECS } from "../src/session-sources.js";
-import { spawnCommand } from "../src/command-process.js";
+import { killActiveCommands, spawnCommand } from "../src/command-process.js";
 import { environmentOverrides, loadSettings, SUMMARY_BACKENDS, validateSettings } from "../src/settings.js";
 import { checkDirectory } from "../src/directories.js";
 import { configureLogDig } from "../src/setup.js";
@@ -273,19 +273,32 @@ async function backfill(args) {
       dryRun,
     })
     : createBackfillProgress({ total: found.sessions.length, concurrency: settings.concurrency, dryRun });
-  const interrupt = () => { cleanupProgress(); process.kill(process.pid, "SIGINT"); };
-  const terminate = () => { cleanupProgress(); process.kill(process.pid, "SIGTERM"); };
+  const stopController = new AbortController();
+  const abortRun = (signal) => {
+    cleanupProgress();
+    killActiveCommands();
+    process.kill(process.pid, signal);
+  };
+  const interrupt = () => {
+    if (dryRun || stopController.signal.aborted) {
+      abortRun("SIGINT");
+      return;
+    }
+    stopController.abort();
+    progress.onStopping?.();
+  };
+  const terminate = () => abortRun("SIGTERM");
   function cleanupProgress() {
     progress.close();
     process.removeListener("SIGINT", interrupt);
     process.removeListener("SIGTERM", terminate);
   }
-  process.once("SIGINT", interrupt);
+  process.on("SIGINT", interrupt);
   process.once("SIGTERM", terminate);
   let result;
   try {
     result = await writeSessions(createSummaryClient(generationSettings), found.sessions, settings, {
-      ...found, dryRun, force, onPlan: progress.onPlan, onProgress: progress.onProgress, onSessionComplete: progress.onSessionComplete,
+      ...found, dryRun, force, stopSignal: stopController.signal, onPlan: progress.onPlan, onProgress: progress.onProgress, onSessionComplete: progress.onSessionComplete,
     });
   } finally {
     cleanupProgress();
@@ -309,6 +322,10 @@ async function backfill(args) {
     console.log(`Nothing to journal in this range. Try '${commandName} backfill 7${skipToday ? " --skip-today" : ""} --dry-run' or '${commandName} backfill all${skipToday ? " --skip-today" : ""} --dry-run'.`);
   }
   const warnings = [...found.warnings, ...result.errors];
+  if (result.stopped) {
+    console.log("Stopped early after wrapping up active summaries. Rerun the same command to continue.");
+    process.exitCode ||= 130;
+  }
   if (warnings.length) {
     console.warn(warnings.join("\n"));
     console.warn(dryRun ? "Preview incomplete. Fix the issues above, then preview again." : "Some sessions could not be saved. Successful summaries are cached. Fix the issues above and rerun the same command to retry.");

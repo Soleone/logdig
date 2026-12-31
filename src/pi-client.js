@@ -36,6 +36,7 @@ function runPiPrompt(prompt, settings, spawnProcess) {
       cwd: os.tmpdir(),
       env: process.env,
       stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
     }, { spawnProcess });
     const decoder = new TextDecoder();
     let buffer = "";

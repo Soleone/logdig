@@ -56,6 +56,7 @@ test("every period starts as an empty square and is filled in place", (t) => {
   assert.match(stream.rowOf("Mon Dec 28"), /□ □ +0\/2$/);
   assert.match(stream.rowOf("Tue Dec 29"), /-$/);
   assert.match(stream.rowOf("Wed Dec 30"), /□ +0\/1$/);
+  assert.match(stream.screen().join("\n"), /■ atlas 0\/2 +■ relay 0\/1/);
   const height = stream.screen().length;
 
   map.onProgress(start("2026-12-28-1"));
@@ -66,6 +67,7 @@ test("every period starts as an empty square and is filled in place", (t) => {
   map.onProgress(complete("2026-12-28-1"));
   tick(1000);
   assert.match(stream.rowOf("Mon Dec 28"), /□ ■ +1\/2$/);
+  assert.match(stream.screen().join("\n"), /■ atlas 0\/2 +■ relay 1\/1/);
   assert.match(stream.screen()[0], /1\/3/);
   assert.equal(stream.screen().length, height);
   map.close();
@@ -95,10 +97,16 @@ test("the finished map stays with a project key, and failures keep their day unc
 });
 
 test("an interrupted run leaves the unfilled squares behind", (t) => {
-  const { stream, map } = fixture(t, periodsOn("2026-12-28", ["atlas", "relay"]));
+  const { stream, map, tick } = fixture(t, periodsOn("2026-12-28", ["atlas", "relay"]));
   map.onProgress(start("2026-12-28-0"));
+  tick(1000);
+  map.onStopping();
+  assert.match(stream.screen()[0], /stopping$/);
+  assert.match(stream.screen().at(-1), /Wrapping up active summaries\. Press Ctrl\+C again to abort\./);
+  assert.ok(stream.screen().length < stream.rows);
   map.close();
   assert.match(stream.screen()[0], /0\/2 .* stopped/);
+  assert.doesNotMatch(stream.screen().join("\n"), /Wrapping up active summaries/);
   assert.match(stream.rowOf("Mon Dec 28"), /□ □ +0\/2$/);
 });
 
@@ -139,7 +147,11 @@ test("lines stay within narrow terminals and project names cannot inject control
 
 test("the busiest projects keep their own color and the rest share one", (t) => {
   const projects = Array.from({ length: 9 }, (_, index) => Array(9 - index).fill(`project-${index}`)).flat();
-  const { stream, map } = fixture(t, periodsOn("2026-12-28", projects), { noColor: false, columns: 200 });
+  const { stream, map, tick } = fixture(t, periodsOn("2026-12-28", projects), { noColor: false, columns: 200 });
+  tick(1000);
+  const waiting = stream.output.split("\n").findLast((line) => line.includes("Mon Dec 28")).match(/\x1b\[2;38;5;\d+m□/g);
+  assert.equal(waiting.length, projects.length);
+  assert.equal(new Set(waiting).size, 8);
   for (const index of projects.keys()) map.onProgress(complete(`2026-12-28-${index}`));
   map.close();
   const squares = stream.output.split("\n").findLast((line) => line.includes("Mon Dec 28")).match(/\x1b\[[0-9;]+m■/g);
