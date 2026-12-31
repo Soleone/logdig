@@ -4,13 +4,24 @@ import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspectSessionSummary, parseSessionNote, summarizeSession } from "../src/journal.js";
-import { createPiModelClient } from "../src/pi-client.js";
+import { createSummaryClient, resolveSummaryBackend, summaryBackendFor } from "../src/summary-backends.js";
 import { collectSessions } from "../src/session-runner.js";
 import { sessionMetrics } from "../src/transcript.js";
 import { blockInRange, workBlocksForSession } from "../src/work-blocks.js";
 
 const REPO = fileURLToPath(new URL("../", import.meta.url));
-const PIPELINE_FILES = ["src/journal.js", "src/transcript.js", "src/work-blocks.js", "src/pi-client.js", "src/command-process.js", "scripts/eval.js"];
+const PIPELINE_FILES = [
+  "src/journal.js",
+  "src/transcript.js",
+  "src/work-blocks.js",
+  "src/summary-backends.js",
+  "src/pi-client.js",
+  "src/claude-client.js",
+  "src/codex-client.js",
+  "src/agy-client.js",
+  "src/command-process.js",
+  "scripts/eval.js",
+];
 export const ARMS = [
   { id: "luna-max", model: "openai-codex/gpt-6-luna", thinkingLevel: "max" },
   { id: "sol-medium", model: "openai-codex/gpt-6.1-sol", thinkingLevel: "medium" },
@@ -51,7 +62,28 @@ async function canonicalPath(target) {
   }
 }
 
-export async function freezeEvaluation(selection, directory, { piVersion = "unknown" } = {}) {
+function defaultClientFactory(settings) {
+  return createSummaryClient({ ...settings, summaryBackend: settings.summaryBackend || "pi" });
+}
+
+function responseMatchesModel(response, expectedModel) {
+  if (!expectedModel) return true;
+  if (expectedModel.includes("/")) return `${response.provider}/${response.model}` === expectedModel;
+  return response.model === expectedModel || Boolean(response.model?.includes(expectedModel));
+}
+
+function backendSettingsFromManifest(manifest, target) {
+  return {
+    summaryBackend: manifest.summaryBackend || "pi",
+    piCommand: manifest.piCommand || "pi",
+    claudeCommand: manifest.claudeCommand || "claude",
+    codexCommand: manifest.codexCommand || "codex",
+    agyCommand: manifest.agyCommand || "agy",
+    ...target,
+  };
+}
+
+export async function freezeEvaluation(selection, directory, { piVersion = "unknown", summaryBackend } = {}) {
   const settings = selection.settings;
   const root = await canonicalPath(path.resolve(directory));
   for (const location of [settings.cacheDirectory, settings.dailyDirectory, settings.sessionDirectory, REPO]) {
@@ -108,10 +140,23 @@ export async function freezeEvaluation(selection, directory, { piVersion = "unkn
     await writeFile(path.join(root, "cases", `${item.id}-historical.md`), item.markdown, { flag: "wx", mode: 0o600 });
     if (item.reference) await writeFile(path.join(root, "references", item.reference.fileName), item.referenceRaw, { flag: "wx", mode: 0o600 });
   }
-  const manifest = { version: 1, createdAt: new Date().toISOString(), piVersion, piCommand: settings.piCommand || "pi", concurrency: 1,
-    baselineAttribution: selection.baselineAttribution, pipelineHashes: hashes, arms: prior ? PROMPT_ARMS : ARMS, judge: ARMS[2],
+  const manifest = {
+    version: 1,
+    createdAt: new Date().toISOString(),
+    piVersion,
+    summaryBackend: summaryBackend || (settings.summaryBackend && settings.summaryBackend !== "auto" ? settings.summaryBackend : "pi"),
+    piCommand: settings.piCommand || "pi",
+    claudeCommand: settings.claudeCommand || "claude",
+    codexCommand: settings.codexCommand || "codex",
+    agyCommand: settings.agyCommand || "agy",
+    concurrency: 1,
+    baselineAttribution: selection.baselineAttribution,
+    pipelineHashes: hashes,
+    arms: selection.arms || (prior ? PROMPT_ARMS : ARMS),
+    judge: selection.judge || ARMS[2],
     ...(prior ? { replayFrom: path.resolve(selection.replayFrom), sourcePipelineHashes: prior.manifest.pipelineHashes } : {}),
-    cases: cases.map(({ evidence, markdown, referenceRaw, ...item }) => ({ ...item, project: evidence.project, date: evidence.date, eventCount: evidence.events.length, contextCount: evidence.context.length })) };
+    cases: cases.map(({ evidence, markdown, referenceRaw, ...item }) => ({ ...item, project: evidence.project, date: evidence.date, eventCount: evidence.events.length, contextCount: evidence.context.length })),
+  };
   await saveJson(path.join(root, "manifest.json"), manifest);
   return manifest;
 }
@@ -171,7 +216,7 @@ export async function generateCase(client, evidence, persist = async () => {}) {
   }
 }
 
-export async function runEvaluation(directory, onlyArm, clientFactory = createPiModelClient) {
+export async function runEvaluation(directory, onlyArm, clientFactory = defaultClientFactory) {
   const { manifest, cases } = await loadEvaluation(directory);
   if (onlyArm && !manifest.arms.some((arm) => arm.id === onlyArm)) throw new Error(`Unknown arm: ${onlyArm}`);
   await mkdir(path.join(directory, "runs"), { recursive: true, mode: 0o700 });
@@ -185,9 +230,9 @@ export async function runEvaluation(directory, onlyArm, clientFactory = createPi
       const requestDirectory = path.join(directory, "runs", `${item.id}-${arm.id}-requests`);
       await mkdir(requestDirectory, { mode: 0o700 });
       console.log(`Generating ${item.id} / ${arm.id}`);
-      const client = clientFactory({ piCommand: manifest.piCommand, ...arm });
+      const client = clientFactory(backendSettingsFromManifest(manifest, arm));
       const result = await generateCase(client, item.evidence, (request) => saveJson(path.join(requestDirectory, `${request.index}.json`), request));
-      const wrongModel = result.requests.some((request) => `${request.provider}/${request.model}` !== arm.model);
+      const wrongModel = result.requests.some((request) => !responseMatchesModel(request, arm.model));
       if (result.status === "completed" && wrongModel) Object.assign(result, { status: "failed", error: "Response model/provider does not match requested arm" });
       await saveJson(resultPath, { caseId: item.id, arm, evidenceHash: item.evidenceHash, ...result });
       console.log(`${result.status}: ${item.id} / ${arm.id}: ${(result.elapsedMs / 1000).toFixed(1)}s, ${result.requests.length} requests`);
@@ -250,7 +295,7 @@ export function validateJudgment(value, evidence, candidates, checklist = []) {
   return value;
 }
 
-export async function judgeEvaluation(directory, clientFactory = createPiModelClient) {
+export async function judgeEvaluation(directory, clientFactory = defaultClientFactory) {
   const { manifest, cases } = await loadEvaluation(directory);
   await mkdir(path.join(directory, "judgments"), { recursive: true, mode: 0o700 });
   for (const item of cases) {
@@ -273,9 +318,9 @@ export async function judgeEvaluation(directory, clientFactory = createPiModelCl
       const started = performance.now();
       let result;
       try {
-        const response = await measuredRequest(clientFactory({ piCommand: manifest.piCommand, ...manifest.judge }), judgePrompt(item.evidence, blind, item.checklist), requests,
+        const response = await measuredRequest(clientFactory(backendSettingsFromManifest(manifest, manifest.judge)), judgePrompt(item.evidence, blind, item.checklist), requests,
           (request) => saveJson(path.join(directory, "judgments", `${item.id}-${pass}-request.json`), request));
-        if (`${response.provider}/${response.model}` !== manifest.judge.model) throw new Error("Judge response model mismatch");
+        if (!responseMatchesModel(response, manifest.judge.model)) throw new Error("Judge response model mismatch");
         const judgment = validateJudgment(JSON.parse(response.text), item.evidence, blind, item.checklist);
         result = { status: "completed", judgment };
       } catch (error) { result = { status: "failed", error: error.message }; }
@@ -347,8 +392,11 @@ async function main() {
     const selection = await readJson(first);
     const settingsText = await readFile(selection.settingsPath, "utf8");
     selection.settings = JSON.parse(settingsText.slice(settingsText.indexOf("{")));
-    const piVersion = execFileSync(selection.settings.piCommand || "pi", ["--version"], { encoding: "utf8" }).trim();
-    const manifest = await freezeEvaluation(selection, second, { piVersion });
+    const summaryBackend = await resolveSummaryBackend(selection.settings);
+    const backend = summaryBackendFor({ summaryBackend });
+    const backendCommand = selection.settings[backend.commandSetting] || backend.defaultCommand;
+    const piVersion = execFileSync(backendCommand, backend.versionArgs, { encoding: "utf8" }).trim();
+    const manifest = await freezeEvaluation(selection, second, { piVersion, summaryBackend });
     console.log(JSON.stringify(manifest, null, 2));
   } else if (command === "run" && first) await runEvaluation(first, second);
   else if (command === "judge" && first) await judgeEvaluation(first);

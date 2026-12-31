@@ -218,3 +218,41 @@ test("archived replay checks reject modified evidence and pipeline artifacts", a
   await writeFile(path.join(f.directory, "pipeline", "src__journal.js"), "modified");
   await assert.rejects(loadEvaluation(f.directory, { archived: true }), /Archived pipeline changed/);
 });
+
+test("eval supports non-Pi backend arms and judges with backend-specific commands and model names", async (t) => {
+  const f = await fixture(t);
+  const arms = [
+    { id: "claude-haiku", summaryBackend: "claude", model: "haiku", thinkingLevel: "medium" },
+    { id: "agy-helium", summaryBackend: "agy", model: "gemini-helium-medium", thinkingLevel: "medium" },
+  ];
+  const judge = { id: "codex-judge", summaryBackend: "codex", model: "gpt-5.4", thinkingLevel: "high" };
+  await freezeEvaluation({
+    ...f.selection,
+    settings: { ...f.settings, summaryBackend: "agy", claudeCommand: "fake-claude", codexCommand: "fake-codex", agyCommand: "fake-agy" },
+    arms,
+    judge,
+  }, f.directory);
+
+  const seen = [];
+  const factory = (settings) => {
+    seen.push({ backend: settings.summaryBackend, model: settings.model, claude: settings.claudeCommand, codex: settings.codexCommand, agy: settings.agyCommand });
+    return {
+      complete: async (prompt) => {
+        if (prompt.startsWith("Evaluate anonymous")) {
+          const panel = JSON.parse(prompt.split("\n\n").at(-1));
+          return { text: JSON.stringify(judgmentFor(panel.candidates)), provider: "openai", model: "gpt-5.4", usages: [usage] };
+        }
+        const model = settings.summaryBackend === "claude" ? "claude-haiku-4-5-20251001" : settings.model;
+        return { text: JSON.stringify(summary), provider: settings.summaryBackend === "claude" ? "anthropic" : "google", model, usages: [usage] };
+      },
+    };
+  };
+
+  await runEvaluation(f.directory, undefined, factory);
+  await judgeEvaluation(f.directory, factory);
+  assert.deepEqual(seen.map((entry) => entry.backend).sort(), ["agy", "claude", "codex", "codex"]);
+  assert.ok(seen.every((entry) => entry.claude === "fake-claude" && entry.codex === "fake-codex" && entry.agy === "fake-agy"));
+  const report = await evaluationReport(f.directory);
+  assert.equal(report.runs.length, 2);
+  assert.ok(report.runs.every((run) => run.status === "completed"));
+});
