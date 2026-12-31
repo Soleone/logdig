@@ -11,22 +11,24 @@ async function workspace(t) {
   return root;
 }
 
-test("launch demo uses ten synthetic sessions, real parallel writes, and a no-request rerun", { timeout: 10_000 }, async (t) => {
+test("launch demo uses ten days of synthetic sessions, real parallel writes, and a no-request rerun", { timeout: 10_000 }, async (t) => {
   const parent = await workspace(t);
   const { root, recording } = await createDemo({ outputDirectory: path.join(parent, "capture"), delayScale: 0 });
   assert.equal(recording.synthetic, true);
-  assert.equal(recording.modelCalls, 10);
+  assert.equal(recording.modelCalls, 48);
   assert.equal(recording.peakConcurrency, 4);
-  assert.deepEqual(recording.verification, { entries: 10, summariesReused: 10, handwrittenNotePreserved: true });
-  assert.equal((await readdir(path.join(root, "history"))).length, 10);
-  assert.equal((await readdir(path.join(root, "vault", "LogDig", "Sessions"))).length, 10);
-  assert.equal((await readdir(path.join(root, "vault", "LogDig", "Entries"))).length, 10);
+  assert.deepEqual(recording.verification, { entries: 48, summariesReused: 48, handwrittenNotePreserved: true });
+  assert.equal((await readdir(path.join(root, "history"))).length, 48);
+  assert.equal((await readdir(path.join(root, "vault", "LogDig", "Sessions"))).length, 48);
+  assert.equal((await readdir(path.join(root, "vault", "LogDig", "Entries"))).length, 48);
   const daily = await readFile(path.join(root, "vault", "Daily", `${DEMO_DATE}.md`), "utf8");
   assert.equal((daily.match(/\*\*\[\[/g) || []).length, 10);
   for (const project of ["atlas", "fieldnotes", "relay"]) assert.match(daily, new RegExp(`## ${project}`));
-  assert.ok(recording.frames.some((frame) => frame.lines.some((line) => line.includes("4 active"))));
-  assert.ok(recording.frames.at(-1).lines.some((line) => line.includes("Saved 10 work blocks")));
-  assert.ok(recording.frames.every((frame) => frame.lines.every((line) => !line.includes("\x1b"))));
+  assert.equal(recording.completions.length, 48);
+  assert.equal(recording.notes.at(-1).markdown, recording.dailyMarkdown);
+  assert.ok(recording.frames.at(-1).lines.some((line) => line.includes("48/48")));
+  assert.ok(recording.frames.at(-1).lines.some((line) => line.includes("Saved 48 work blocks")));
+  assert.ok(recording.frames.every((frame) => frame.lines.every((line) => !line.replace(/\x1b\[[0-9;]*m/g, "").includes("\x1b"))));
   assert.equal(recording.summaries.length, 10);
   for (const summary of recording.summaries) {
     for (const level of ["small", "medium", "large"]) assert.ok(summary.layers[level]);

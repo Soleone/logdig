@@ -6,7 +6,7 @@ Remember what you worked on, without writing another status report.
 
 LogDig turns saved [Pi](https://pi.dev), Claude Code, Codex, and Agy sessions into short entries in your Obsidian daily notes. Your handwritten content stays in place. Each work block also gets a cached Markdown note with **Small**, **Medium**, and **Large** summaries, so the details are there when you want them.
 
-No build step, runtime dependencies, or separate model credentials. Try a safe preview before sending any history to a model.
+No build step or separate model credentials. Try a safe preview before sending any history to a model.
 
 ## Start small
 
@@ -32,8 +32,8 @@ For a comfortable first try:
 - Choose the folder **inside your vault** holding your daily notes, such as `My Vault/Daily`.
 - Put the summary cache in `My Vault/LogDig` if you want to browse it in Obsidian.
 - Keep the `# Projects` heading and **small** summary unless you prefer otherwise. Your personal `# Log` section stays separate.
-- Optionally choose `# Log` as the anchor heading to create Projects after your Log section, before the next sibling heading. Leave it unset to append at the end.
-- Check the timezone. It determines the journal date and time.
+- Optionally set `# Log` as the anchor heading later, in `logdig config`, to create Projects after your Log section, before the next sibling heading. Leave it unset to append at the end.
+- Check the timezone in the review; change it in `logdig config`. It determines the journal date and time.
 - Leave automatic capture **off** until you have tried a manual run. Pi integration is optional.
 
 `doctor` checks folder access and Pi availability without requesting a summary. It reports broken paths and a missing Pi executable together, with a next step for each. Interactive terminals use colored Nerd Font status icons; set `LOGDIG_ICONS=0` for text markers, and `NO_COLOR` to disable color.
@@ -163,7 +163,7 @@ After a global install or `npm link`, use `logdig` from any directory. All comma
 ```text
 logdig init                         configure paths, summaries, and optional Pi integration
 logdig doctor                       check paths and summary backend, with no model request
-logdig config                       edit settings by number or name; q quits
+logdig config                       edit settings in an interactive menu
 logdig --version                    show the installed version
 logdig backfill                     journal the last 3 calendar days
 logdig backfill 7 --dry-run          preview seven days without changing anything
@@ -213,7 +213,7 @@ Restart Pi or run `/reload`. Then, **inside Pi**:
 
 The extension shows progress in Pi's status area, clears it when the operation ends, and tells you where the note and full summaries live. An empty session gets a next step rather than a false “saved” message.
 
-Automatic capture is opt-in through `logdig init` or `PI_JOURNAL_AUTO=1`. It catches up recent sessions when Pi shuts down and can delay shutdown while summaries are generated. Capture failures are reported with recovery instructions.
+Automatic capture is opt-in: set `"autoCapture": true` in the settings file, or `PI_JOURNAL_AUTO=1`. It needs the Pi extension. It catches up recent sessions when Pi shuts down and can delay shutdown while summaries are generated. Capture failures are reported with recovery instructions.
 
 ## Models and privacy
 
@@ -221,7 +221,7 @@ CLI backfill uses Pi's normal startup model and existing authentication unless y
 
 `/journal` uses the current Pi model, including registered providers, unless a LogDig override is set. The preview needs no available model or authentication. `doctor` checks the executable but does not validate model authentication; open Pi and run `/login` if a real save reports an authentication problem.
 
-Choose a **thinking level** alongside the model in setup's advanced settings, or use `--thinking` for one CLI backfill. `--agent auto|pi|claude|codex|agy` picks a summary backend for one run and leaves the saved `summaryBackend` alone. Give it a model for that agent (for example `haiku` for Claude Code, `gpt-5.4` for Codex, `gemini-helium-medium` for Agy, or `provider/model` for Pi). Supported values are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` (each backend enforces the subset it accepts); `default` removes the LogDig override. Saved settings use `thinkingLevel`, and `PI_JOURNAL_THINKING` overrides it. This applies to intermediate timeline extraction and final summaries, including `/journal` and automatic capture. Support and effort mapping depend on the model and backend, so `max` is not necessarily a distinct supported tier on every model.
+Choose a **thinking level** in `logdig config`, or use `--thinking` for one CLI backfill. `--agent auto|pi|claude|codex|agy` picks a summary backend for one run and leaves the saved `summaryBackend` alone. Give it a model for that agent (for example `haiku` for Claude Code, `gpt-5.4` for Codex, `gemini-helium-medium` for Agy, or `provider/model` for Pi). Supported values are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` (each backend enforces the subset it accepts); `default` removes the LogDig override. Saved settings use `thinkingLevel`, and `PI_JOURNAL_THINKING` overrides it. This applies to intermediate timeline extraction and final summaries, including `/journal` and automatic capture. Support and effort mapping depend on the model and backend, so `max` is not necessarily a distinct supported tier on every model.
 
 More thinking can help separate proposals, failed attempts, and verified outcomes, but can increase latency and token cost. Explicitly enabled thinking allows CLI requests up to 30 minutes each, rather than the usual five; providers may impose their own timeouts. With no LogDig override, CLI backfill keeps Pi's startup thinking policy, while `/journal` keeps its existing provider-default behavior and does **not** inherit the active session's thinking level. Select an explicit level for consistent control in both paths. A new thinking level applies to missing summaries. To rewrite saved summaries at that level, add `--force` for the days you choose, and preview first.
 
@@ -239,11 +239,11 @@ Settings contain paths and preferences, never provider credentials:
 
 ### Change one setting
 
-Run `logdig config` in a terminal to see a numbered list of settings and current saved values. Enter a number (including `10`, `11`, or `12`) or a setting name such as `thinking` or `parallel`. Allowed values and a short explanation appear before you enter a new value. Enter keeps the current value; invalid input re-asks only that field. Each valid change saves immediately and shows the updated list. Type `q` and Enter at either prompt to exit. Ctrl+C or ending input also exits; completed saves are kept.
+Run `logdig config` in a terminal to open a menu of settings, each with its current value. Move with the arrow keys and press Enter to change one; long model lists filter as you type. Invalid input re-asks only that field. Each valid change saves immediately and returns to the menu. Choose Done or press Escape to exit; completed saves are kept.
 
-Use `default` to clear a model or thinking override, and `none` to clear the anchor heading. Active environment overrides are labeled next to their saved preferences and are never copied into the settings file. Changing a preference does not defeat its environment override. Enabling automatic capture still requires the Pi extension (`logdig pi-install`). Configuration never requests summaries, writes notes, or creates note/cache folders. Run `init` first if those folders have not been configured.
+Choose the default option to clear a model or thinking override, and `none` to clear the anchor heading. Active environment overrides are labeled next to their saved preferences and are never copied into the settings file. Changing a preference does not defeat its environment override. Configuration never requests summaries, writes notes, or creates note/cache folders. Run `init` first if those folders have not been configured.
 
-The menu uses Node's built-in line prompts with no runtime dependencies. Save confirmations follow the existing Nerd Font, `LOGDIG_ICONS=0`, and `NO_COLOR` conventions. `TERM=dumb` uses plain prompts. When input or output is redirected, `config` stays read-only and shows effective settings as formatted JSON with the settings path and override names, as before. For example: `logdig config > settings-report.txt`.
+When input or output is redirected, `config` stays read-only and shows effective settings as formatted JSON with the settings path and override names. For example: `logdig config > settings-report.txt`.
 
 ### Journal preferences
 
@@ -258,17 +258,17 @@ The menu uses Node's built-in line prompts with no runtime dependencies. Save co
 
 This inserts a new Projects section after the entire Log section, including its subheadings, and before the next same-level or higher-level heading. Use the same heading level for both settings to keep the sections as siblings. The anchor must be one Markdown heading, including its `#` level, and matches the first occurrence outside frontmatter and fenced code. The default is `""` (blank): append at the end of the note. A missing anchor also falls back to the end. Existing Projects sections stay where they are; this setting does not relocate them or regenerate summaries. Run `config` to edit the anchor or choose `none` to clear it. `PI_JOURNAL_DAILY_HEADER_ANCHOR` overrides the saved setting, including an empty value to clear it.
 
-Backfill and automatic capture process up to **four independent sessions concurrently** by default. Set `concurrency` in the settings file or choose “Maximum parallel sessions” in setup's advanced settings. It must be a positive integer; use `1` for sequential processing or to reduce provider rate-limit pressure. Work blocks and extraction requests within each session remain sequential to preserve continuation links. Shared daily-note updates are serialized to avoid overwriting entries. In interactive terminals, `backfill` draws a live map instead of a list: one square per work period, in one row per day. Every square is laid out empty (`□`) before the first model request, then filled (`■`) in its project's color as the period finishes. Blinking squares are being worked on, and the rows below the map name each project with its elapsed time. The seven projects with the most work periods in the run get their own color, fixed for that run, and the rest share grey. A red `✗` marks a failed period. The count beside each day becomes a check mark once every period is saved. Ranges with too many days for the terminal are grouped by week or month; when that does not fit either, the map follows the first unfinished day. The finished map stays in the scrollback with a project key, and an interrupted run leaves its unfilled squares visible. `LOGDIG_ICONS=0` uses `.`, `o`, `#`, and `x` instead of squares, and `NO_COLOR` disables color.
+Backfill and automatic capture process up to **four independent sessions concurrently** by default. Set `concurrency` in the settings file or choose “Timezone, concurrency & CLIs” in `logdig config`. It must be a positive integer; use `1` for sequential processing or to reduce provider rate-limit pressure. Work blocks and extraction requests within each session remain sequential to preserve continuation links. Shared daily-note updates are serialized to avoid overwriting entries. In interactive terminals, `backfill` draws a live map instead of a list: one square per work period, in one row per day. Every square is laid out empty (`□`) before the first model request, then filled (`■`) in its project's color as the period finishes. Blinking squares are being worked on, and the rows below the map name each project with its elapsed time. The seven projects with the most work periods in the run get their own color, fixed for that run, and the rest share grey. A red `✗` marks a failed period. The count beside each day becomes a check mark once every period is saved. Ranges with too many days for the terminal are grouped by week or month; when that does not fit either, the map follows the first unfinished day. The finished map stays in the scrollback with a project key, and an interrupted run leaves its unfilled squares visible. `LOGDIG_ICONS=0` uses `.`, `o`, `#`, and `x` instead of squares, and `NO_COLOR` disables color.
 
 Use `backfill --verbose` for one result row per work period instead of the map. CLI result rows appear in session order even when parallel sessions finish out of order. Session numbers are zero-padded to match the total, for example `[01/65]`, followed by the date, a fixed-width status column, project, and short session ID. Each work period has one final result row; resumed sessions can have multiple dated rows with the same session number. With `--verbose`, a bounded live panel below the permanent results separates active sessions from finished results. Its progress line shows completed, active, and queued (not yet started) session counts. Active rows show the elapsed time in their current stage (`CHECKING` or `SUMMARIZING`), refreshed every second even while the model is silent. Finished sessions no longer occupy active rows. Instead, a message such as “20 finished sessions waiting to print after #021” identifies the earlier session holding up result display; completed counts include these unprinted results. Short terminals show fewer active rows and indicate how many are not shown. The panel redraws in place and clears when the run finishes. A slow earlier session can delay printing later result rows, but other sessions keep processing and picking up queued work. Redirected output and `TERM=dumb` use plain `Active` and `Finished` log lines instead of cursor controls. Dry-run output stays static. Blocks outside the selected range that are needed for continuation links are marked `prerequisite`. The final checked count distinguishes work blocks from sessions. Status reports retain chronological session order. Changing concurrency does not invalidate cached summaries. Avoid running separate LogDig commands against the same notes at the same time; the write queue is local to one run.
 
 Set `LOGDIG_CONFIG_PATH` to choose another settings file. Existing `PI_JOURNAL_*` environment variables remain supported and override saved values. Setup, `config`, and `doctor` name active overrides so you can see why a saved preference is not taking effect.
 
-- **No saved history found:** create a saved Pi session, or use setup's advanced settings to select your history folder. This is especially useful with a custom Pi session directory.
+- **No saved history found:** create a saved Pi session, or choose your history folder under “History sources” in `logdig config`. This is especially useful with a custom Pi session directory.
 - **Notes went to the wrong folder:** run `config`, check environment overrides, and edit the daily-notes folder rather than the vault root.
 - **Pi cannot start:** run `doctor`, then use `config` to set the executable path.
 - **A summary or note failed:** read the error, fix the path, permissions, authentication, or provider issue, and rerun. Successful cached work is kept.
-- **Want to stop automatic capture:** run `config` and set automatic capture to `no`, or set `PI_JOURNAL_AUTO=0`.
+- **Want to stop automatic capture:** set `"autoCapture": false` in the settings file, or `PI_JOURNAL_AUTO=0`.
 
 ## Development
 
@@ -280,7 +280,7 @@ npm link
 
 Tests use temporary directories and local fake model responses, including CLI subprocess tests and a packed, globally installed CLI smoke test. They do not use your Pi credentials, call a provider, or write to your actual vault. The package test installs only into a temporary prefix, not your real global npm directory.
 
-`release-it` is a development dependency only. Version 20 supports the same Node.js minimum as LogDig. The `undici` override keeps its pinned HTTP dependency on a patched 7.x version until release-it updates that dependency. Published installations have no runtime dependencies.
+`release-it` is a development dependency only. Version 20 supports the same Node.js minimum as LogDig. The `undici` override keeps its pinned HTTP dependency on a patched 7.x version until release-it updates that dependency. Published installations have two small runtime dependencies: `@clack/prompts` for the interactive menus and `fast-string-width` for aligning terminal output.
 
 ## Releases
 

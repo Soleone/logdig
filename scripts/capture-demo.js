@@ -25,7 +25,7 @@ async function capture() {
     await browser("open", pathToFileURL(path.join(root, "index.html")).href);
     await browser("set", "viewport", "1600", "1000");
     await browser("eval", "document.fonts.ready.then(() => true)");
-    await browser("eval", "window.seek(1.5)");
+    await browser("eval", "window.seekFinished()");
     await browser("screenshot", path.join(assets, "hero.png"));
     await browser("record", "start", path.join(assets, "demo.webm"));
     await browser("eval", "window.play()");
@@ -35,14 +35,17 @@ async function capture() {
     if (stdout.trim() && !stdout.includes("No errors")) throw new Error(`Browser capture needs review: ${stdout}`);
   } finally { await browser("close"); }
   const encode = (args) => exec("ffmpeg", ["-hide_banner", "-loglevel", "error", ...args], { timeout: 120_000, maxBuffer: 1024 * 1024 });
-  await encode(["-i", path.join(assets, "demo.webm"), "-an", "-vf", "fps=30", "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", path.join(assets, "demo.mp4")]);
-  await encode(["-i", path.join(assets, "demo.mp4"), "-filter_complex", "[0:v]fps=8,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3", "-loop", "0", path.join(assets, "demo.gif")]);
-  await encode(["-i", path.join(assets, "demo.mp4"), "-vf", "fps=8,scale=960:-1:flags=lanczos", "-c:v", "libwebp_anim", "-quality", "85", "-compression_level", "6", "-loop", "0", "-an", path.join(assets, "demo.webp")]);
+  // The browser records full-range color without tagging it, which would otherwise crush dark tones.
+  await encode(["-i", path.join(assets, "demo.webm"), "-an", "-vf", "fps=30,scale=in_range=full:out_range=limited", "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", path.join(assets, "demo.mp4")]);
+  await Promise.all([
+    encode(["-i", path.join(assets, "demo.mp4"), "-filter_complex", "[0:v]fps=8,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=3", "-loop", "0", path.join(assets, "demo.gif")]),
+    encode(["-i", path.join(assets, "demo.mp4"), "-vf", "fps=8,scale=960:-1:flags=lanczos", "-c:v", "libwebp_anim", "-quality", "85", "-compression_level", "6", "-loop", "0", "-an", path.join(assets, "demo.webp")]),
+  ]);
   await writeFile(path.join(root, "manifest.json"), JSON.stringify({
     synthetic: true, dimensions: [1600, 1000], intendedDurationMs: recording.durationMs + 8500,
     source: "index.html + recording.json; docs/launch/artboard.html; scripts/demo.js",
     outputs: ["assets/hero.png", "assets/demo.mp4", "assets/demo.webp", "assets/demo.gif"],
-    provenance: "Real LogDig pipeline and progress renderer; ten authored synthetic sessions; deterministic canned summaries and delays. Markdown preview, not an Obsidian screenshot. No audio, private history or provider calls. Lato fonts: SIL OFL, see Lato-LICENSE.txt.",
+    provenance: "Real LogDig pipeline and progress renderer; 48 authored synthetic sessions over ten days; deterministic canned summaries and delays. Markdown preview, not an Obsidian screenshot. No audio, private history or provider calls. Lato fonts: SIL OFL, see Lato-LICENSE.txt.",
     verification: recording.verification, review: "Exports require visual review before publication. Timing is illustrative, not a model benchmark.",
   }, null, 2) + "\n");
   console.log(root);

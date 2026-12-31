@@ -18,17 +18,21 @@ In the wizard:
 - **Daily-notes folder:** choose the folder holding `YYYY-MM-DD.md` notes, for example `My Vault/Daily`.
 - **Summary cache:** choose `My Vault/LogDig` to keep the full summaries visible in Obsidian.
 - **Heading and length:** `# Projects` and `small` are a good first try. Your personal `# Log` stays separate.
-- **Anchor heading:** optionally choose `# Log` to create Projects at the end of the Log section, before the next same-level or higher-level heading. The default is `none` (blank): append at the end of the note. Missing anchors also append at the end; existing Projects sections stay in place.
-- **Timezone:** check that this is the timezone you journal in.
-- **Summarize with:** `auto` (the default) uses the first installed backend in order: Pi, Claude Code, Codex, Agy. One run summarizes all your sessions with that one tool. Choose `pi`, `claude`, `codex`, or `agy` to pin one.
-- **Sessions:** Pi sessions are read from your Pi history folder. Claude Code (`~/.claude/projects`), Codex (`~/.codex/sessions`), and Agy (`~/.gemini/antigravity-cli/brain`) sessions are read automatically when those folders exist. All go into the same notes. Turn any off later in `logdig config`.
-- **Advanced settings:** choose a custom Pi history folder, backend command, model, thinking level, or concurrency here. Thinking defaults to no LogDig override; choose an explicit level such as `max` for a cost-first reasoning model if you are willing to wait longer. Concurrency defaults to four independent sessions; use `1` for sequential processing.
-- **Automatic capture:** choose **no** for now.
-- **Pi extension:** optional. The CLI works without it.
+- **Summary provider and model:** `auto` (the default) uses the first installed backend in order: Pi, Claude Code, Codex, Agy. One run summarizes all your sessions with that one tool. Pick a specific one to pin it, then keep its default model or choose another.
+- **Review:** check the folders and the timezone you journal in before saving.
 
-Press Enter to accept defaults. A typo only re-asks that question. Review the choices before saving. Ctrl+C or declining confirmation leaves your settings unchanged. Setup writes settings only, not summaries or daily notes.
+Press Enter to accept defaults. A typo only re-asks that question. Ctrl+C or declining confirmation leaves your settings unchanged. Setup writes settings only, not summaries or daily notes.
 
-To change a setting later, run `logdig config`. Choose its number or type a name such as `thinking`, then enter the new value. Available choices are shown first. Enter keeps the current value; each valid change saves immediately and refreshes the list. Type `q` and Enter to exit. Environment overrides are labeled and still take precedence. Redirected output stays read-only.
+Sessions are found automatically. Pi sessions are read from your Pi history folder, and Claude Code (`~/.claude/projects`), Codex (`~/.codex/sessions`), and Agy (`~/.gemini/antigravity-cli/brain`) sessions when those folders exist. All go into the same notes.
+
+Run `logdig config` later to change anything from a menu. Each valid change saves immediately. It also covers settings the wizard leaves at their defaults:
+
+- **History sources:** turn a tool off or point to a custom folder.
+- **Journal heading & anchor:** set `# Log` as the anchor to create Projects at the end of the Log section, before the next same-level or higher-level heading. Leave it blank to append at the end of the note. Missing anchors also append at the end; existing Projects sections stay in place.
+- **Thinking level:** defaults to no LogDig override. Higher levels may improve summaries but can take longer and cost more.
+- **Timezone, concurrency & CLIs:** four independent sessions run at once by default; use `1` for sequential processing.
+
+Environment overrides are labeled and still take precedence. Redirected output stays read-only.
 
 ## 2. Check and preview
 
