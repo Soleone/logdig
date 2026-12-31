@@ -18,8 +18,7 @@
     "cli"
   ],
   "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org"
+    "access": "public"
   },
   "type": "module",
   "engines": {
@@ -47,7 +46,7 @@
     "demo:capture": "node scripts/capture-demo.js",
     "prepublishOnly": "npm test",
     "release": "release-it",
-    "release:dry-run": "npm test && release-it --dry-run"
+    "release:dry-run": "pnpm whoami && npm test && release-it --dry-run"
   },
   "devDependencies": {
     "release-it": "^20.2.1"

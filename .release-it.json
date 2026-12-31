@@ -1,6 +1,7 @@
 {
   "only-version": true,
   "hooks": {
+    "before:init": "pnpm whoami",
     "before:bump": "npm test"
   },
   "git": {
@@ -10,7 +11,10 @@
     "tagName": "v${version}"
   },
   "npm": {
-    "publish": true
+    "publish": true,
+    "publishPackageManager": "pnpm",
+    "publishArgs": ["--no-git-checks"],
+    "skipChecks": true
   },
   "github": {
     "release": false

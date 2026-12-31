@@ -272,15 +272,15 @@ Releases are interactive and run from a clean, committed `main` checkout with it
 Choose a patch or minor release from the currently published version:
 
 ```sh
+pnpm login
 npm ci
-npm login
-npm run release:dry-run -- patch
-npm run release -- patch
+pnpm release:dry-run patch
+pnpm release patch
 ```
 
-The dry run runs tests and checks npm/Git access, but does not bump versions, commit, tag, push, or publish. The real command runs tests, updates `package.json` and `package-lock.json`, publishes to npm, creates a release commit and `vX.Y.Z` tag, and pushes the commit/tag. Follow npm's authentication or two-factor prompts if requested. Future releases can use `npm run release -- patch` or choose the version interactively with `npm run release`.
+The dry run runs tests and checks the pnpm login and Git access, but does not bump versions, commit, tag, push, or publish. The real command runs tests, updates `package.json` and `package-lock.json`, publishes to npm with pnpm, creates a release commit and `vX.Y.Z` tag, and pushes the commit/tag. Follow pnpm's authentication or two-factor prompts if requested. Future releases can use `pnpm release patch` or choose the version interactively with `pnpm release`. Publishing uses the `pnpm login` credentials; `npm login` stores its token separately and does not apply. Leave `publishConfig.registry` unset, because release-it passes it to pnpm in a form pnpm rejects.
 
-`prepublishOnly` also runs the tests before a direct `npm publish`. Use `npm pack --dry-run` to inspect the published files: CLI, source, README, quickstart, full reference, manifest, and license only. Launch-media tooling and assets are not published.
+`prepublishOnly` also runs the tests before a direct `pnpm publish`. Use `npm pack --dry-run` to inspect the published files: CLI, source, README, quickstart, full reference, manifest, and license only. Launch-media tooling and assets are not published.
 
 After a release, update a global installation with `npm install -g logdig@latest`. Uninstall with `npm uninstall -g logdig`; this does not remove settings or notes. If you installed the Pi extension, run `logdig pi-uninstall` before uninstalling the CLI.
 
