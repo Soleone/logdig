@@ -6,13 +6,8 @@ import { randomUUID } from "node:crypto";
 export const DEFAULT_CONCURRENCY = 4;
 
 export const SUMMARY_BACKENDS = ["auto", "pi", "claude", "codex", "agy"];
-// Effort levels per backend; "default" means no LogDig override.
-export const BACKEND_EFFORT_LEVELS = {
-  claude: ["low", "medium", "high", "xhigh", "max"],
-  codex: ["off", "minimal", "low", "medium", "high", "xhigh"],
-  agy: ["off", "low", "medium", "high", "xhigh", "max"],
-};
 const MODEL_NAME_PATTERN = /^[A-Za-z0-9][\w.:[\]-]*$/;
+const THINKING_LEVEL_PATTERN = /^[a-z][a-z0-9_-]*$/;
 
 const OPTIONAL_SESSION_DIRS = [
   ["sessionDirectory", "Pi"],
@@ -163,15 +158,10 @@ export function validateSettings(settings, { requirePaths = false, home = homedi
     }
   }
   if (settings.thinkingLevel !== undefined) {
-    if (typeof settings.thinkingLevel !== "string") throw new Error("thinkingLevel must be default, off, minimal, low, medium, high, xhigh, or max");
+    if (typeof settings.thinkingLevel !== "string") throw new Error("thinkingLevel must be default or an effort level name");
     const level = settings.thinkingLevel.trim().toLowerCase();
-    if (!["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(level)) {
-      throw new Error("thinkingLevel must be default, off, minimal, low, medium, high, xhigh, or max");
-    }
-    const allowed = BACKEND_EFFORT_LEVELS[backend];
-    if (allowed && level !== "default" && !allowed.includes(level)) {
-      const label = backend === "claude" ? "Claude Code" : backend === "codex" ? "Codex" : "Agy";
-      throw new Error(`With ${label}, thinkingLevel must be default, ${allowed.slice(0, -1).join(", ")}, or ${allowed.at(-1)}`);
+    if (!THINKING_LEVEL_PATTERN.test(level)) {
+      throw new Error("thinkingLevel must be default or an effort level name");
     }
     settings.thinkingLevel = level === "default" ? undefined : level;
   }

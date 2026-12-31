@@ -111,7 +111,7 @@ test("thinking levels round-trip, normalize, and allow independent environment o
   const settings = await loadSettings({ filePath, env: {}, home: root });
   assert.equal(settings.thinkingLevel, undefined);
   const required = { ...settings, cacheDirectory: path.join(root, "cache"), dailyDirectory: path.join(root, "daily"), model: "test/fake" };
-  for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+  for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]) {
     await saveSettings({ ...required, thinkingLevel: ` ${level.toUpperCase()} ` }, filePath);
     assert.equal((await loadSettings({ filePath, env: {}, home: root })).thinkingLevel, level);
   }
@@ -121,10 +121,10 @@ test("thinking levels round-trip, normalize, and allow independent environment o
   assert.deepEqual(environmentOverrides({ PI_JOURNAL_THINKING: "max" }), ["PI_JOURNAL_THINKING"]);
   const cleared = await loadSettings({ filePath, env: { PI_JOURNAL_THINKING: "default" }, home: root });
   assert.equal(cleared.thinkingLevel, undefined);
-  assert.equal((await loadSettings({ filePath, env: {}, home: root })).thinkingLevel, "max");
+  assert.equal((await loadSettings({ filePath, env: {}, home: root })).thinkingLevel, "persistent");
   await saveSettings({ ...required, thinkingLevel: " DEFAULT " }, filePath);
   assert.doesNotMatch(await readFile(filePath, "utf8"), /thinkingLevel/);
-  for (const invalid of ["", "ultra", "max\nhigh", null, true, 0, {}]) {
+  for (const invalid of ["", "bad level", "--flag", "max\nhigh", null, true, 0, {}]) {
     assert.throws(() => validateSettings({ ...required, thinkingLevel: invalid }), /thinkingLevel/);
   }
 });
@@ -147,11 +147,11 @@ test("settings reject invalid summary levels, headings, and model references", a
   }
 });
 
-test("Claude Code thinking levels are limited to the efforts it accepts", () => {
+test("thinking levels are validated by shape without hardcoding per-backend allowlists", () => {
   const required = { cacheDirectory: "/cache", dailyDirectory: "/daily", dailyHeader: "# Projects", piCommand: "pi", timeZone: "UTC" };
-  for (const level of ["off", "minimal"]) {
-    assert.throws(() => validateSettings({ ...required, summaryBackend: "claude", thinkingLevel: level }), /With Claude Code, thinkingLevel must be/);
-  }
   assert.equal(validateSettings({ ...required, summaryBackend: "claude", thinkingLevel: "xhigh" }).thinkingLevel, "xhigh");
+  assert.equal(validateSettings({ ...required, summaryBackend: "codex", thinkingLevel: "ultra" }).thinkingLevel, "ultra");
+  assert.equal(validateSettings({ ...required, summaryBackend: "codex", thinkingLevel: "persistent" }).thinkingLevel, "persistent");
   assert.equal(validateSettings({ ...required, summaryBackend: "auto", thinkingLevel: "minimal" }).thinkingLevel, "minimal");
+  assert.throws(() => validateSettings({ ...required, summaryBackend: "claude", thinkingLevel: "bad level" }), /thinkingLevel/);
 });

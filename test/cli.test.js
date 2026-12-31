@@ -667,7 +667,7 @@ test("CLI thinking overrides are validated, previewed, passed to Pi, and do not 
   const w = await workspace(t);
   await addSession(w.settings);
   await saveSettings({ ...w.settings, thinkingLevel: "high" }, w.filePath);
-  for (const args of [["--thinking="], ["--thinking"], ["--thinking", "--dry-run"], ["--thinking", "ultra"]]) {
+  for (const args of [["--thinking="], ["--thinking"], ["--thinking", "--dry-run"], ["--thinking", "bad level"]]) {
     const invalid = await runCli(["backfill", "1", ...args], w.env);
     assert.equal(invalid.code, 1, args.join(" "));
     assert.match(invalid.stderr, /thinkingLevel|--thinking requires/);
@@ -735,9 +735,9 @@ test("--agent picks Pi or Claude Code for one run, checks the model and thinking
   const wrongModel = await runCli(["backfill", "1", "--dry-run", "--agent", "pi", "--model", "haiku"], w.env);
   assert.equal(wrongModel.code, 1);
   assert.match(wrongModel.stderr, /model must use provider\/model format/);
-  const wrongThinking = await runCli(["backfill", "1", "--dry-run", "--agent=claude", "--model=haiku", "--thinking", "off"], w.env);
+  const wrongThinking = await runCli(["backfill", "1", "--dry-run", "--agent=claude", "--model=haiku", "--thinking", "bad level"], w.env);
   assert.equal(wrongThinking.code, 1);
-  assert.match(wrongThinking.stderr, /With Claude Code, thinkingLevel must be/);
+  assert.match(wrongThinking.stderr, /thinkingLevel/);
   const codex = await runCli(["backfill", "1", "--dry-run", "--agent", "codex", "--model", "gpt-5.4"], w.env);
   assert.equal(codex.code, 0, codex.stderr);
   assert.match(codex.stdout, /Agent: Codex \(from --agent\)/);

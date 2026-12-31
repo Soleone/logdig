@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { editConfig } from "../src/config-menu.js";
 import { configureLogDig } from "../src/setup.js";
 import { loadSettings, saveSettings } from "../src/settings.js";
-import { listBackendModels } from "../src/summary-backends.js";
+import { listBackendEfforts, listBackendModels } from "../src/summary-backends.js";
 
 const CANCEL = Symbol("cancel");
 
@@ -102,6 +102,7 @@ test("config menu is simplified, provider-agnostic, and never asks the user to t
     env: w.env,
     prompts,
     listModels,
+    listEfforts: async () => ["default", "off", "low", "medium", "high"],
     detectBackends: defaultBackends,
     resolveBackend: async (s) => s.summaryBackend === "auto" ? "pi" : s.summaryBackend,
   });
@@ -155,6 +156,7 @@ test("clearing thinking override in config keeps the selected model", async (t) 
   await editConfig("logdig", {
     env: w.env,
     prompts,
+    listEfforts: async () => ["default", "off", "low", "medium", "high", "max"],
     detectBackends: defaultBackends,
     resolveBackend: async () => "pi",
   });
@@ -178,6 +180,7 @@ test("history sources submenu configures Pi, Claude Code, Codex, and Agy symmetr
   await editConfig("logdig", {
     env: w.env,
     prompts,
+    listEfforts: async () => ["default", "off", "low", "medium", "high", "max"],
     detectBackends: defaultBackends,
     resolveBackend: async () => "pi",
   });
@@ -209,6 +212,7 @@ test("folders, headings, summary length, timezone, and concurrency validate and 
   await editConfig("logdig", {
     env: w.env,
     prompts,
+    listEfforts: async () => ["default", "off", "low", "medium", "high", "max"],
     detectBackends: defaultBackends,
     resolveBackend: async () => "pi",
   });
@@ -236,6 +240,7 @@ test("environment overrides are shown in menu hints and never written to saved s
   await editConfig("logdig", {
     env,
     prompts,
+    listEfforts: async () => ["default", "off", "low", "medium", "high"],
     detectBackends: defaultBackends,
     resolveBackend: async () => "pi",
   });
@@ -264,6 +269,7 @@ test("cancelling a sub-prompt returns to the menu and keeps earlier saves", asyn
   await editConfig("logdig", {
     env: w.env,
     prompts,
+    listEfforts: async () => ["default", "off", "low", "medium", "high", "max"],
     detectBackends: defaultBackends,
     resolveBackend: async () => "pi",
   });
@@ -292,6 +298,7 @@ test("setup wizard is provider-agnostic, picks model from list, and respects can
   const result = await configureLogDig(initial, "logdig", {
     env: {},
     prompts,
+    listModels: async () => ({ kind: "available", models: [{ id: "sonnet", label: "Claude Sonnet" }] }),
     detectBackends: defaultBackends,
     resolveBackend: async (s) => s.summaryBackend === "auto" ? "claude" : s.summaryBackend,
   });
@@ -349,4 +356,152 @@ test("listBackendModels parses pi --list-models table output", async () => {
     { id: "anthropic/claude-sonnet-4-6", label: "anthropic/claude-sonnet-4-6", hint: "1M ctx, thinking" },
     { id: "openai/gpt-4.1", label: "openai/gpt-4.1", hint: "1.0M ctx" },
   ]);
+});
+
+test("listBackendModels and listBackendEfforts read live Codex models_cache.json", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "logdig-codex-cache-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(path.join(root, "models_cache.json"), JSON.stringify({
+    models: [
+      {
+        slug: "gpt-6.3-astra",
+        display_name: "GPT-6.3-Astra",
+        visibility: "list",
+        supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }, { effort: "ultra" }, { effort: "persistent" }],
+      },
+      {
+        slug: "gpt-6-luna",
+        display_name: "GPT-6-Luna",
+        visibility: "list",
+        supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "max" }],
+      },
+      {
+        slug: "gpt-reserve",
+        display_name: "Hidden",
+        visibility: "hide",
+        supported_reasoning_levels: [{ effort: "secret" }],
+      },
+    ],
+  }));
+
+  const env = { CODEX_HOME: root };
+  const listed = await listBackendModels({ summaryBackend: "codex" }, { env });
+  assert.equal(listed.kind, "available");
+  assert.deepEqual(listed.models.map((m) => m.id), ["gpt-6.3-astra", "gpt-6-luna"]);
+  assert.deepEqual(
+    await listBackendEfforts({ summaryBackend: "codex", model: "gpt-6-luna" }, { env }),
+    ["default", "low", "medium", "max"],
+  );
+  assert.deepEqual(
+    await listBackendEfforts({ summaryBackend: "codex", model: "gpt-6.3-astra" }, { env }),
+    ["default", "low", "high", "ultra", "persistent"],
+  );
+  assert.deepEqual(
+    await listBackendEfforts({ summaryBackend: "codex" }, { env }),
+    ["default", "low", "high", "ultra", "persistent", "medium", "max"],
+  );
+});
+
+test("listBackendModels and listBackendEfforts read live Claude model-catalog and fall back to --help", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "logdig-claude-cache-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const catalogDir = path.join(root, "cache", "model-catalog");
+  await mkdir(catalogDir, { recursive: true });
+  await writeFile(path.join(catalogDir, "acct-cc.badges.json"), JSON.stringify({ catalog: { config: { models: [] } } }));
+  await writeFile(path.join(catalogDir, "acct-cc.json"), JSON.stringify({
+    catalog: {
+      config: {
+        models: [
+          {
+            id: "claude-haiku-5-5",
+            name: "Haiku 5.5",
+            short_name: "Haiku",
+            section: "main",
+            runtime: { family: "haiku", effort_levels: ["low", "medium", "high", "xhigh", "max"] },
+          },
+          {
+            id: "claude-opus-4-6",
+            name: "Opus 4.6",
+            short_name: "Opus",
+            section: "overflow",
+            runtime: { family: "opus", effort_levels: ["low", "medium", "high", "max"] },
+          },
+          {
+            id: "claude-sonnet-4-6",
+            name: "Sonnet 4.6",
+            section: "deprecated",
+            disabled: true,
+            runtime: { effort_levels: ["low"] },
+          },
+        ],
+      },
+    },
+  }));
+
+  const env = { CLAUDE_CONFIG_DIR: root };
+  const listed = await listBackendModels({ summaryBackend: "claude" }, { env });
+  assert.equal(listed.kind, "available");
+  assert.deepEqual(listed.models.map((m) => ({ id: m.id, label: m.label, hint: m.hint })), [
+    { id: "claude-haiku-5-5", label: "Haiku 5.5", hint: undefined },
+    { id: "claude-opus-4-6", label: "Opus 4.6", hint: "older" },
+  ]);
+  assert.deepEqual(
+    await listBackendEfforts({ summaryBackend: "claude", model: "haiku" }, { env }),
+    ["default", "low", "medium", "high", "xhigh", "max"],
+  );
+  assert.deepEqual(
+    await listBackendEfforts({ summaryBackend: "claude", model: "claude-opus-4-6" }, { env }),
+    ["default", "low", "medium", "high", "max"],
+  );
+
+  // When no catalog cache exists, fall back to claude --help for effort levels.
+  const spawnProcess = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.kill = () => {};
+    queueMicrotask(() => {
+      child.stdout.end("  --effort <level>  Effort level\n                    (low, medium, high, max)\n");
+      child.emit("close", 0);
+    });
+    return child;
+  };
+  assert.deepEqual(
+    await listBackendEfforts({ summaryBackend: "claude" }, { env: { CLAUDE_CONFIG_DIR: path.join(root, "missing") }, spawnProcess }),
+    ["default", "low", "medium", "high", "max"],
+  );
+});
+
+test("listBackendEfforts parses pi --help and agy --help live", async () => {
+  const fakeSpawn = (text, { stream = "stdout" } = {}) => () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = () => {};
+    queueMicrotask(() => {
+      if (stream === "stderr") {
+        child.stdout.end();
+        child.stderr.end(text);
+      } else {
+        child.stdout.end(text);
+        child.stderr.end();
+      }
+      child.emit("close", 0);
+    });
+    return child;
+  };
+
+  assert.deepEqual(
+    await listBackendEfforts(
+      { summaryBackend: "pi", piCommand: "pi" },
+      { spawnProcess: fakeSpawn("  --thinking <level>  Set thinking level: off, minimal, low, medium, high, xhigh, max\n") },
+    ),
+    ["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
+  );
+  assert.deepEqual(
+    await listBackendEfforts(
+      { summaryBackend: "agy", agyCommand: "agy" },
+      { spawnProcess: fakeSpawn("  --effort  Reasoning effort for the current CLI session (none|low|medium|high|xhigh|max)\n", { stream: "stderr" }) },
+    ),
+    ["default", "off", "low", "medium", "high", "xhigh", "max"],
+  );
 });

@@ -1,9 +1,14 @@
+import { readdir, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
 import { commandAvailable, spawnCommand } from "./command-process.js";
 import { createAgyModelClient } from "./agy-client.js";
 import { createClaudeModelClient } from "./claude-client.js";
 import { createCodexModelClient } from "./codex-client.js";
 import { createPiModelClient } from "./pi-client.js";
-import { BACKEND_EFFORT_LEVELS } from "./settings.js";
+
+const PI_ISOLATED_FLAGS = ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--offline"];
+const EFFORT_TOKEN_PATTERN = /^[a-z][a-z0-9_-]*$/;
 
 // A backend turns a journal prompt into a model reply. Every backend returns the same client
 // shape, { modelLabel, cachePolicy, complete(prompt) }, so the journal code never checks which one ran.
@@ -12,7 +17,7 @@ const BACKENDS = {
     label: "Pi",
     commandSetting: "piCommand",
     defaultCommand: "pi",
-    versionArgs: ["--version", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--offline"],
+    versionArgs: ["--version", ...PI_ISOLATED_FLAGS],
     defaultModelLabel: "Pi startup default",
     modelHint: "provider/model (run 'pi --list-models' to list)",
     authHint: "If it fails, open Pi and run /login.",
@@ -25,11 +30,6 @@ const BACKENDS = {
     versionArgs: ["--version"],
     defaultModelLabel: "Claude Code default",
     modelHint: "a Claude Code alias such as haiku or sonnet, or a full model name",
-    suggestedModels: [
-      { id: "sonnet", label: "Claude Sonnet (latest)" },
-      { id: "haiku", label: "Claude Haiku (latest)" },
-      { id: "opus", label: "Claude Opus (latest)" },
-    ],
     authHint: "If it fails, start 'claude', run /login, then retry.",
     createClient: createClaudeModelClient,
   },
@@ -39,12 +39,7 @@ const BACKENDS = {
     defaultCommand: "codex",
     versionArgs: ["--version"],
     defaultModelLabel: "Codex default",
-    modelHint: "a Codex model name such as gpt-5.4 or o3",
-    suggestedModels: [
-      { id: "gpt-5.4", label: "GPT-5.4" },
-      { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
-      { id: "o3", label: "o3" },
-    ],
+    modelHint: "a Codex model name such as gpt-6-luna or gpt-5.4",
     authHint: "If it fails, run 'codex login' and retry.",
     createClient: createCodexModelClient,
   },
@@ -93,9 +88,18 @@ export async function resolveSummaryBackend(settings) {
   return BACKEND_NAMES[0];
 }
 
-export function thinkingChoicesFor(backendName) {
-  const levels = BACKEND_EFFORT_LEVELS[backendName] || ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-  return ["default", ...levels];
+function uniqueTokens(values, { mapNoneToOff = false } = {}) {
+  const seen = new Set();
+  const tokens = [];
+  for (const raw of values || []) {
+    if (typeof raw !== "string") continue;
+    let token = raw.trim().toLowerCase();
+    if (mapNoneToOff && token === "none") token = "off";
+    if (!EFFORT_TOKEN_PATTERN.test(token) || seen.has(token)) continue;
+    seen.add(token);
+    tokens.push(token);
+  }
+  return tokens;
 }
 
 function parseAgyModels(output) {
@@ -130,19 +134,35 @@ function parsePiModels(output) {
   return models;
 }
 
-function queryModels(command, args, parse, { spawnProcess, timeoutMs = 5_000 } = {}) {
+function parsePiEfforts(output) {
+  const match = output.match(/--thinking\b[^\n]*?:\s*([a-z0-9_,\s|-]+)/i);
+  return match ? uniqueTokens(match[1].split(/[\s,|]+/)) : [];
+}
+
+function parseAgyEfforts(output) {
+  const match = output.match(/--effort\b[^\n]*?\(([^)]+)\)/i);
+  return match ? uniqueTokens(match[1].split(/[\s,|]+/), { mapNoneToOff: true }) : [];
+}
+
+function parseClaudeHelpEfforts(output) {
+  const match = output.match(/--effort\b[\s\S]{0,160}?\(([^)]+)\)/i);
+  return match ? uniqueTokens(match[1].split(/[\s,|]+/)) : [];
+}
+
+function queryCommand(command, args, parse, { spawnProcess, timeoutMs = 5_000, includeStderr = false } = {}) {
   return new Promise((resolve) => {
     let stdout = "";
+    let stderr = "";
     let settled = false;
-    const finish = (models) => {
+    const finish = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      resolve(models);
+      resolve(result);
     };
     let child;
     try {
-      child = spawnCommand(command, args, { stdio: ["ignore", "pipe", "ignore"] }, { spawnProcess });
+      child = spawnCommand(command, args, { stdio: ["ignore", "pipe", includeStderr ? "pipe" : "ignore"] }, { spawnProcess });
     } catch {
       finish([]);
       return;
@@ -151,27 +171,131 @@ function queryModels(command, args, parse, { spawnProcess, timeoutMs = 5_000 } =
       child.kill("SIGTERM");
       finish([]);
     }, timeoutMs);
-    child.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+    child.stdout?.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+    if (includeStderr) child.stderr?.on("data", (chunk) => { stderr += chunk.toString("utf8"); });
     child.once("error", () => finish([]));
-    child.once("close", (code) => finish(code === 0 ? parse(stdout) : []));
+    child.once("close", (code) => finish(code === 0 ? parse(includeStderr ? `${stdout}\n${stderr}` : stdout) : []));
   });
+}
+
+async function readCodexModels({ env = process.env, home = homedir() } = {}) {
+  const cachePath = path.join(env.CODEX_HOME || path.join(home, ".codex"), "models_cache.json");
+  let data;
+  try {
+    data = JSON.parse(await readFile(cachePath, "utf8"));
+  } catch {
+    return [];
+  }
+  const models = [];
+  for (const item of Array.isArray(data?.models) ? data.models : []) {
+    if (!item || typeof item.slug !== "string" || !item.slug.trim() || item.visibility === "hide") continue;
+    const id = item.slug.trim();
+    const label = typeof item.display_name === "string" && item.display_name.trim() ? item.display_name.trim() : id;
+    const efforts = uniqueTokens((item.supported_reasoning_levels || []).map((entry) => entry?.effort));
+    models.push({ id, label, ...(efforts.length ? { efforts } : {}) });
+  }
+  return models;
+}
+
+async function readClaudeModels({ env = process.env, home = homedir() } = {}) {
+  const catalogDir = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "cache", "model-catalog");
+  let entries;
+  try {
+    entries = await readdir(catalogDir);
+  } catch {
+    return [];
+  }
+  const candidates = entries.filter((name) => name.endsWith("-cc.json") && !name.endsWith(".badges.json"));
+  if (!candidates.length) return [];
+
+  let newestPath;
+  let newestMtime = -1;
+  for (const name of candidates) {
+    const filePath = path.join(catalogDir, name);
+    try {
+      const info = await stat(filePath);
+      if (info.mtimeMs > newestMtime) {
+        newestMtime = info.mtimeMs;
+        newestPath = filePath;
+      }
+    } catch {
+      // Skip unreadable catalog entries.
+    }
+  }
+  if (!newestPath) return [];
+
+  let data;
+  try {
+    data = JSON.parse(await readFile(newestPath, "utf8"));
+  } catch {
+    return [];
+  }
+  const models = [];
+  for (const item of Array.isArray(data?.catalog?.config?.models) ? data.catalog.config.models : []) {
+    if (!item || typeof item.id !== "string" || !item.id.trim() || item.disabled || item.section === "deprecated") continue;
+    const id = item.id.trim();
+    const label = typeof item.name === "string" && item.name.trim() ? item.name.trim() : id;
+    const efforts = uniqueTokens(item.runtime?.effort_levels);
+    const aliases = item.section === "main"
+      ? uniqueTokens([item.short_name, item.runtime?.family])
+      : [];
+    models.push({
+      id,
+      label,
+      ...(item.section === "overflow" ? { hint: "older" } : {}),
+      ...(efforts.length ? { efforts } : {}),
+      ...(aliases.length ? { aliases } : {}),
+    });
+  }
+  return models;
+}
+
+function effortsFromModels(models, selectedModel) {
+  if (selectedModel) {
+    const target = selectedModel.trim().toLowerCase();
+    const match = models.find((item) => item.id.toLowerCase() === target || item.aliases?.includes(target));
+    if (match) return match.efforts || [];
+  }
+  return uniqueTokens(models.flatMap((item) => item.efforts || []));
 }
 
 export async function listBackendModels(settings, options = {}) {
   const backendName = settings.summaryBackend;
   const backend = BACKENDS[backendName];
   if (!backend) return { kind: "none", models: [] };
+  let models = [];
   if (backendName === "agy") {
-    const models = await queryModels(settings.agyCommand || backend.defaultCommand, ["models"], parseAgyModels, options);
-    return { kind: "available", models };
+    models = await queryCommand(settings.agyCommand || backend.defaultCommand, ["models"], parseAgyModels, options);
+  } else if (backendName === "pi") {
+    models = await queryCommand(settings.piCommand || backend.defaultCommand, ["--list-models", ...PI_ISOLATED_FLAGS], parsePiModels, options);
+  } else if (backendName === "codex") {
+    models = await readCodexModels(options);
+  } else if (backendName === "claude") {
+    models = await readClaudeModels(options);
   }
+  return { kind: models.length ? "available" : "none", models };
+}
+
+export async function listBackendEfforts(settings, options = {}) {
+  const backendName = settings.summaryBackend;
+  const backend = BACKENDS[backendName];
+  if (!backend) return ["default"];
+
+  let efforts = [];
   if (backendName === "pi") {
-    const args = ["--list-models", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--offline"];
-    const models = await queryModels(settings.piCommand || backend.defaultCommand, args, parsePiModels, options);
-    return { kind: "available", models };
+    efforts = await queryCommand(settings.piCommand || backend.defaultCommand, ["--help", ...PI_ISOLATED_FLAGS], parsePiEfforts, { ...options, includeStderr: true });
+  } else if (backendName === "agy") {
+    efforts = await queryCommand(settings.agyCommand || backend.defaultCommand, ["--help"], parseAgyEfforts, { ...options, includeStderr: true });
+  } else if (backendName === "codex") {
+    const models = options.models ?? await readCodexModels(options);
+    efforts = effortsFromModels(models, settings.model);
+  } else if (backendName === "claude") {
+    const models = options.models ?? await readClaudeModels(options);
+    efforts = models.length
+      ? effortsFromModels(models, settings.model)
+      : await queryCommand(settings.claudeCommand || backend.defaultCommand, ["--help"], parseClaudeHelpEfforts, { ...options, includeStderr: true });
   }
-  if (backend.suggestedModels) return { kind: "common", models: backend.suggestedModels };
-  return { kind: "none", models: [] };
+  return ["default", ...efforts];
 }
 
 export function createSummaryClient(settings, options) {

@@ -188,7 +188,7 @@ async function backfill(args) {
       selectedModel = arg.slice("--model=".length);
     } else if (arg === "--thinking") {
       selectedThinking = args[++index];
-      if (!selectedThinking || selectedThinking.startsWith("-")) throw new Error("--thinking requires default, off, minimal, low, medium, high, xhigh, or max");
+      if (!selectedThinking || selectedThinking.startsWith("-")) throw new Error("--thinking requires an effort level or default");
     } else if (arg.startsWith("--thinking=")) {
       selectedThinking = arg.slice("--thinking=".length);
     } else if (!arg.startsWith("-") && daysArgument === undefined) {
@@ -431,7 +431,7 @@ function helpText() {
     "                                      [--agent auto|pi|claude|codex|agy]",
     "                                      --agent picks Pi, Claude Code, Codex, or Agy for this run only",
     "                                      [--model model|provider/model|default]",
-    "                                      [--thinking default|off|minimal|low|medium|high|xhigh|max]",
+    "                                      [--thinking <level>|default]",
     "                                      journal saved sessions (interactive: prompts; non-interactive default: last 3 days)",
     "  logdig status [N|all] [--json] [--skip-today]",
     "                                      show journal coverage (default: last 3 days; read-only)",

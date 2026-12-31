@@ -125,8 +125,9 @@ test("Codex history folder discovery, settings validation, and Codex-only CLI ba
   assert.equal(await codexHistoryDirectory({ codexSessionDirectory: false }, { env }), undefined);
 
   const base = { cacheDirectory: "/cache", dailyDirectory: "/daily", dailyHeader: "# Projects", piCommand: "pi", timeZone: "UTC" };
-  assert.equal(validateSettings({ ...base, summaryBackend: "codex", model: "gpt-5.4", thinkingLevel: "xhigh" }).model, "gpt-5.4");
-  assert.throws(() => validateSettings({ ...base, summaryBackend: "codex", thinkingLevel: "max" }), /With Codex, thinkingLevel/);
+  assert.equal(validateSettings({ ...base, summaryBackend: "codex", model: "gpt-6-luna", thinkingLevel: "max" }).model, "gpt-6-luna");
+  assert.equal(validateSettings({ ...base, summaryBackend: "codex", model: "gpt-6.3-astra", thinkingLevel: "ultra" }).thinkingLevel, "ultra");
+  assert.throws(() => validateSettings({ ...base, summaryBackend: "codex", thinkingLevel: "bad level" }), /thinkingLevel/);
 
   const now = Date.now();
   await writeFile(path.join(codexSessions, "rollout-codex-demo.jsonl"), [

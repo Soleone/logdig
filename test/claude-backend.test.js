@@ -32,7 +32,7 @@ test("each summary backend validates its own model and effort formats", () => {
   assert.equal(validateSettings({ ...base, summaryBackend: "claude", model: "claude-haiku-5-5" }).model, "claude-haiku-5-5");
   assert.throws(() => validateSettings({ ...base, summaryBackend: "claude", model: "openai/gpt-4.1" }), /Claude Code alias such as haiku/);
   assert.throws(() => validateSettings({ ...base, summaryBackend: "claude", model: "--tools" }), /Claude Code alias such as haiku/);
-  assert.throws(() => validateSettings({ ...base, summaryBackend: "claude", thinkingLevel: "off" }), /With Claude Code, thinkingLevel/);
+  assert.throws(() => validateSettings({ ...base, summaryBackend: "claude", thinkingLevel: "bad level" }), /thinkingLevel/);
   assert.equal(validateSettings({ ...base, summaryBackend: "claude", thinkingLevel: "MAX" }).thinkingLevel, "max");
   assert.throws(() => validateSettings({ ...base, summaryBackend: "pi", model: "haiku" }), /provider\/model format/);
   assert.equal(validateSettings({ ...base, summaryBackend: "pi", model: "openai/gpt-4.1" }).model, "openai/gpt-4.1");

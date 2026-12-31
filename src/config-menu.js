@@ -1,7 +1,7 @@
 import { stdin, stdout } from "node:process";
 import { environmentOverrideFor, environmentOverrides, loadSettings, saveSettings, validateSettings } from "./settings.js";
 import { SESSION_CODECS } from "./session-sources.js";
-import { BACKEND_NAMES, listBackendModels, listInstalledBackends, resolveSummaryBackend, summaryBackendFor } from "./summary-backends.js";
+import { BACKEND_NAMES, listBackendEfforts, listBackendModels, listInstalledBackends, resolveSummaryBackend, summaryBackendFor } from "./summary-backends.js";
 import { createPromptIO, DEFAULT_PROMPTS, pickModel, pickProvider, pickThinking, promptTextField, validateFolderField } from "./prompt-flows.js";
 
 const SUMMARY_LENGTH_OPTIONS = [
@@ -38,6 +38,7 @@ export async function editConfig(commandName = "logdig", {
   env = process.env,
   prompts = DEFAULT_PROMPTS,
   listModels = listBackendModels,
+  listEfforts = listBackendEfforts,
   detectBackends = listInstalledBackends,
   resolveBackend = resolveSummaryBackend,
 } = {}) {
@@ -111,7 +112,7 @@ export async function editConfig(commandName = "logdig", {
       if (resetOverrides) {
         prompts.log?.info?.("Cleared previous model and thinking overrides for the new provider.", io);
       }
-      const nextModel = await pickModel(prompts, settings, { io, listModels, resolveBackend });
+      const nextModel = await pickModel(prompts, settings, { io, env, listModels, resolveBackend });
       if (!prompts.isCancel(nextModel)) {
         await save({ ...settings, model: nextModel || undefined }, `Summary model: ${nextModel || "provider default"}`);
       }
@@ -119,14 +120,14 @@ export async function editConfig(commandName = "logdig", {
     }
 
     if (choice === "model") {
-      const nextModel = await pickModel(prompts, settings, { io, listModels, resolveBackend });
+      const nextModel = await pickModel(prompts, settings, { io, env, listModels, resolveBackend });
       if (prompts.isCancel(nextModel)) continue;
       await save({ ...settings, model: nextModel || undefined }, `Summary model: ${nextModel || `${backend.label} default`}`);
       continue;
     }
 
     if (choice === "thinking") {
-      const nextThinking = await pickThinking(prompts, settings, { io, resolveBackend });
+      const nextThinking = await pickThinking(prompts, settings, { io, env, listEfforts, resolveBackend });
       if (prompts.isCancel(nextThinking)) continue;
       await save({ ...settings, thinkingLevel: nextThinking }, `Thinking level: ${nextThinking}`);
       continue;

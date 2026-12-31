@@ -84,7 +84,7 @@ export async function configureLogDig(settings, commandName = "logdig", {
     ...(changedBackend ? { model: undefined, thinkingLevel: undefined } : {}),
   };
 
-  const selectedModel = await pickModel(prompts, draft, { io, listModels, resolveBackend });
+  const selectedModel = await pickModel(prompts, draft, { io, env, listModels, resolveBackend });
   if (prompts.isCancel(selectedModel)) throw cancelled();
 
   const nextSettings = validateSettings({

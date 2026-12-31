@@ -1,7 +1,7 @@
 import * as clack from "@clack/prompts";
 import { checkDirectory } from "./directories.js";
 import { validateSettings } from "./settings.js";
-import { listBackendModels, listInstalledBackends, resolveSummaryBackend, summaryBackendFor, thinkingChoicesFor } from "./summary-backends.js";
+import { listBackendEfforts, listBackendModels, listInstalledBackends, resolveSummaryBackend, summaryBackendFor } from "./summary-backends.js";
 
 export const DEFAULT_PROMPTS = clack;
 
@@ -71,6 +71,7 @@ export async function pickProvider(prompts, settings, {
 
 export async function pickModel(prompts, settings, {
   io = {},
+  env = process.env,
   listModels = listBackendModels,
   resolveBackend = resolveSummaryBackend,
   message,
@@ -83,7 +84,7 @@ export async function pickModel(prompts, settings, {
   spin?.start(`Loading ${backend.label} models...`);
   let listed;
   try {
-    listed = await listModels({ ...settings, summaryBackend: resolvedBackend });
+    listed = await listModels({ ...settings, summaryBackend: resolvedBackend }, { env });
     spin?.stop(`${backend.label} models ready`);
   } catch {
     spin?.stop(`Could not query ${backend.label} models`);
@@ -131,19 +132,33 @@ export async function pickModel(prompts, settings, {
 
 export async function pickThinking(prompts, settings, {
   io = {},
+  env = process.env,
+  listEfforts = listBackendEfforts,
   resolveBackend = resolveSummaryBackend,
   message,
 } = {}) {
   const resolvedBackend = await resolveBackend(settings);
   const backend = summaryBackendFor({ summaryBackend: resolvedBackend });
-  const choices = thinkingChoicesFor(resolvedBackend);
+  let choices;
+  try {
+    choices = await listEfforts({ ...settings, summaryBackend: resolvedBackend }, { env });
+  } catch {
+    choices = ["default"];
+  }
+  const options = choices.map((level) => ({
+    value: level,
+    label: level === "default" ? "Default" : level,
+    ...(level === "default" ? { hint: "no LogDig override" } : {}),
+  }));
+  if (settings.thinkingLevel && !options.some((option) => option.value === settings.thinkingLevel)) {
+    options.splice(1, 0, { value: settings.thinkingLevel, label: settings.thinkingLevel, hint: "current" });
+  }
+  if (choices.length <= 1) {
+    prompts.log?.info?.(`No effort levels reported by ${backend.label}; using its default.`, io);
+  }
   return prompts.select({
     message: message || `Thinking level (${backend.label})`,
-    options: choices.map((level) => ({
-      value: level,
-      label: level === "default" ? "Default" : level,
-      ...(level === "default" ? { hint: "no LogDig override" } : {}),
-    })),
+    options,
     initialValue: settings.thinkingLevel || "default",
     ...io,
   });

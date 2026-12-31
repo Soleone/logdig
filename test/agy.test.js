@@ -162,7 +162,7 @@ test("Agy history discovery, sqlite metadata, chunk skipping, and Agy-only CLI b
 
   const base = { cacheDirectory: "/cache", dailyDirectory: "/daily", dailyHeader: "# Projects", piCommand: "pi", timeZone: "UTC" };
   assert.equal(validateSettings({ ...base, summaryBackend: "agy", model: "gemini-4-neon", thinkingLevel: "high" }).model, "gemini-4-neon");
-  assert.throws(() => validateSettings({ ...base, summaryBackend: "agy", thinkingLevel: "minimal" }), /With Agy, thinkingLevel/);
+  assert.throws(() => validateSettings({ ...base, summaryBackend: "agy", thinkingLevel: "bad level" }), /thinkingLevel/);
 
   // Create sibling conversation_summaries.db with one main conversation and one subagent conversation.
   const db = new DatabaseSync(path.join(agyData, "conversation_summaries.db"));
