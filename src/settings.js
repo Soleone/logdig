@@ -7,7 +7,7 @@ export const DEFAULT_CONCURRENCY = 4;
 
 export const SUMMARY_BACKENDS = ["auto", "pi", "claude", "codex", "agy"];
 // Effort levels per backend; "default" means no LogDig override.
-const BACKEND_EFFORT_LEVELS = {
+export const BACKEND_EFFORT_LEVELS = {
   claude: ["low", "medium", "high", "xhigh", "max"],
   codex: ["off", "minimal", "low", "medium", "high", "xhigh"],
   agy: ["off", "low", "medium", "high", "xhigh", "max"],

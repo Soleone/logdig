@@ -21,7 +21,7 @@ async function workspace(t, { configured = true } = {}) {
   return { root, filePath, settings, env: { LOGDIG_CONFIG_PATH: filePath } };
 }
 
-async function menu(w, lines, { env = {}, onOutput } = {}) {
+async function menu(w, lines, { env = {}, onOutput, listModels } = {}) {
   const input = new PassThrough();
   let text = "";
   const output = new Writable({
@@ -33,7 +33,7 @@ async function menu(w, lines, { env = {}, onOutput } = {}) {
   });
   if (lines !== null) input.end(lines.join("\n") + "\n");
   try {
-    await editConfig("logdig", { input, output, env: { ...w.env, ...env } });
+    await editConfig("logdig", { input, output, env: { ...w.env, ...env }, ...(listModels ? { listModels } : {}) });
     return text;
   } finally {
     input.destroy();
@@ -170,4 +170,28 @@ test("Ctrl+C closes the menu, retains completed saves, and removes its signal li
   }), { code: "LOGDIG_CONFIG_CANCELLED" });
   assert.equal((await saved(w)).concurrency, 2);
   assert.equal(process.listenerCount("SIGINT"), listenerCount);
+});
+
+test("switching backend resets incompatible overrides and lets users pick from discovered models", async (t) => {
+  const w = await workspace(t);
+  const listModels = async ({ summaryBackend }) => summaryBackend === "agy"
+    ? {
+        kind: "available",
+        models: [
+          { id: "gemini-4-neon-medium", label: "Gemini Neon (Medium)" },
+          { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+        ],
+      }
+    : { kind: "none", models: [] };
+
+  const text = await menu(w, ["14", "agy", "9", "2", "10", "medium", "q"], { listModels });
+  assert.match(text, /Model and thinking were reset for the new backend/);
+  assert.match(text, /Current backend: Agy/);
+  assert.match(text, /Available models/);
+  assert.match(text, /2\. gemini-helium-medium\s+Gemini Helium \(Medium\)/);
+  assert.match(text, /Available values: default, off, low, medium, high, xhigh, max/);
+  const settings = await saved(w);
+  assert.equal(settings.summaryBackend, "agy");
+  assert.equal(settings.model, "gemini-helium-medium");
+  assert.equal(settings.thinkingLevel, "medium");
 });

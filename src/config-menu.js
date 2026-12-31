@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
 import { checkDirectory } from "./directories.js";
 import { environmentOverrideFor, loadSettings, saveSettings, validateSettings } from "./settings.js";
+import { listBackendModels, resolveSummaryBackend, summaryBackendFor, thinkingChoicesFor } from "./summary-backends.js";
 import { statusPrefix } from "./cli-status.js";
 
 const fields = [
@@ -33,7 +34,7 @@ const fields = [
   { key: "claudeSessionDirectory", label: "Claude Code history folder", folder: "read", empty: "auto", off: "off",
     hint: "auto reads ~/.claude/projects when it exists. Type a folder to read another one, or off to skip Claude Code sessions." },
   { key: "summaryBackend", label: "Summary backend", choices: ["auto", "pi", "claude", "codex", "agy"],
-    hint: "auto picks the first installed backend (Pi, Claude Code, Codex, Agy). Choose one to pin it. If you have a model or thinking override, change it to fit the chosen backend first." },
+    hint: "auto picks the first installed backend (Pi, Claude Code, Codex, Agy). Choose one to pin it. Changing backends resets saved model and thinking overrides." },
   { key: "claudeCommand", label: "Claude Code command",
     hint: "A command on your PATH, such as claude, or a full executable path." },
   { key: "codexSessionDirectory", label: "Codex history folder", folder: "read", empty: "auto", off: "off",
@@ -52,7 +53,7 @@ function displayValue(field, value) {
   return String(value || field.empty || "not configured");
 }
 
-export async function editConfig(commandName = "logdig", { input = stdin, output = stdout, env = process.env } = {}) {
+export async function editConfig(commandName = "logdig", { input = stdin, output = stdout, env = process.env, listModels = listBackendModels } = {}) {
   let settings = await loadSettings({ env, applyEnvironment: false });
   const print = (text = "") => output.write(`${text}\n`);
   const labelWidth = Math.max(...fields.map((field) => field.label.length));
@@ -114,8 +115,34 @@ export async function editConfig(commandName = "logdig", { input = stdin, output
       }
       const field = matches[0];
       print(`\n${field.label}`);
-      print(field.hint);
-      if (field.choices) print(`Available values: ${field.choices.join(", ")}`);
+      let modelChoices = [];
+      let fieldChoices = field.choices;
+      if (field.key === "model" || field.key === "thinkingLevel") {
+        const resolvedBackend = await resolveSummaryBackend(settings);
+        const backend = summaryBackendFor({ summaryBackend: resolvedBackend });
+        print(`Current backend: ${backend.label}${settings.summaryBackend === "auto" ? " (from auto)" : ""}`);
+        if (field.key === "model") {
+          print(`Format: ${backend.modelHint}. Type default to remove the LogDig override.`);
+          const listed = await listModels({ ...settings, summaryBackend: resolvedBackend });
+          modelChoices = listed?.models || [];
+          if (modelChoices.length) {
+            const idWidth = Math.max(...modelChoices.map((item) => item.id.length));
+            const heading = listed.kind === "available"
+              ? "Available models (pick a number, type a model name, or 'default'):"
+              : "Common models (pick a number, type any model name, or 'default'):";
+            print(heading);
+            modelChoices.forEach((item, index) => {
+              print(`  ${String(index + 1).padStart(2)}. ${item.id.padEnd(idWidth)}  ${item.label}`);
+            });
+          }
+        } else {
+          print(field.hint);
+          fieldChoices = thinkingChoicesFor(resolvedBackend);
+        }
+      } else {
+        print(field.hint);
+      }
+      if (fieldChoices) print(`Available values: ${fieldChoices.join(", ")}`);
       print("Enter keeps the current value. q quits without changing this field.");
       while (true) {
         const value = await ask(`New value [${displayValue(field, settings[field.key])}]: `);
@@ -125,16 +152,27 @@ export async function editConfig(commandName = "logdig", { input = stdin, output
           break;
         }
         let nextSettings;
+        let resetOverrides = false;
         try {
           let parsed = value;
           if (field.key === "autoCapture") {
             if (!/^(yes|no|y|n)$/i.test(value)) throw new Error("Please enter yes or no");
             parsed = /^(yes|y)$/i.test(value);
           } else if (field.key === "model" && value.toLowerCase() === "default") parsed = undefined;
-          else if (field.off && value.toLowerCase() === "off") parsed = false;
+          else if (field.key === "model" && modelChoices.length && /^\d+$/.test(value)) {
+            const picked = modelChoices[Number(value) - 1];
+            if (!picked) throw new Error(`Choose a number from 1 to ${modelChoices.length}, a model name, or default`);
+            parsed = picked.id;
+          } else if (field.off && value.toLowerCase() === "off") parsed = false;
           else if (field.off && value.toLowerCase() === "auto") parsed = undefined;
           else if (field.key === "dailyHeaderAnchor" && value.toLowerCase() === "none") parsed = "";
-          nextSettings = validateSettings({ ...settings, [field.key]: parsed });
+          const candidate = { ...settings, [field.key]: parsed };
+          if (field.key === "summaryBackend" && parsed.trim().toLowerCase() !== settings.summaryBackend) {
+            resetOverrides = Boolean(settings.model || settings.thinkingLevel);
+            candidate.model = undefined;
+            candidate.thinkingLevel = undefined;
+          }
+          nextSettings = validateSettings(candidate);
           if (field.folder && nextSettings[field.key]) await checkDirectory(nextSettings[field.key], { writable: field.folder === "write", allowMissing: true });
         } catch (error) {
           print(`  ${error.message}. Let's try that again.`);
@@ -144,6 +182,7 @@ export async function editConfig(commandName = "logdig", { input = stdin, output
         await saveSettings(nextSettings, settings.filePath);
         settings = nextSettings;
         print(`\n${statusPrefix("ok", { isTTY: output.isTTY, term: env.TERM, icons: env.LOGDIG_ICONS !== "0", noColor: env.NO_COLOR !== undefined })}${field.label} saved: ${displayValue(field, settings[field.key])}`);
+        if (resetOverrides) print("Model and thinking were reset for the new backend. Choose 9 (Summary model) or 10 (Thinking level) to set overrides.");
         if (field.key === "autoCapture" && settings.autoCapture) print(`If the Pi extension is not installed, run '${commandName} pi-install'.`);
         break;
       }
