@@ -4,13 +4,13 @@ For the overview, see [the README](../README.md). This page covers behavior, set
 
 Remember what you worked on, without writing another status report.
 
-LogDig turns saved [Pi](https://pi.dev) sessions, and optionally Claude Code sessions, into short entries in your Obsidian daily notes. Your handwritten content stays in place. Each work block also gets a cached Markdown note with **Small**, **Medium**, and **Large** summaries, so the details are there when you want them.
+LogDig turns saved [Pi](https://pi.dev), Claude Code, Codex, and Agy sessions into short entries in your Obsidian daily notes. Your handwritten content stays in place. Each work block also gets a cached Markdown note with **Small**, **Medium**, and **Large** summaries, so the details are there when you want them.
 
 No build step, runtime dependencies, or separate model credentials. Try a safe preview before sending any history to a model.
 
 ## Start small
 
-You need **Node.js 22.19+**, Pi installed and signed in, and a daily-notes folder using `YYYY-MM-DD.md` filenames. Custom daily-note filename formats are not supported yet.
+You need **Node.js 22.19+**, a supported coding agent (Pi, Claude Code, Codex, or Agy) installed and signed in, and a daily-notes folder using `YYYY-MM-DD.md` filenames. Custom daily-note filename formats are not supported yet.
 
 Install globally to make `logdig` available on your PATH:
 
@@ -137,11 +137,24 @@ The identifier in each timestamp link prevents duplicate entries, without HTML c
 
 Saved heading preferences are not overridden by new defaults; rerun setup to change them. New entries keep their timestamps inline even when their project already has entries. Headings inside frontmatter or fenced code are not insertion targets.
 
-Missing daily-note and cache folders are created only by a real save. Raw Pi and Claude Code history stays in its own folders.
+Missing daily-note and cache folders are created only by a real save. Raw Pi, Claude Code, Codex, and Agy history stays in its own folders.
 
-**Pi and Claude Code together:** `logdig backfill` reads Pi sessions and Claude Code sessions in one run and treats them the same. Each note's front matter says which tool it came from (`agent: pi` or `agent: claude-code`). Claude Code history is read from `~/.claude/projects`, or from `$CLAUDE_CONFIG_DIR/projects` when that variable is set, whenever that folder exists. Set **Claude Code history folder** in `config` (or `PI_JOURNAL_CLAUDE_SESSION_DIR`) to read another folder, or type `off` to skip Claude Code sessions. Subagent transcripts are skipped. A resumed Claude Code session copies earlier records into a new file, so each record is counted once, in the earlier session. LogDig only reads that folder and never changes it.
+**Pi, Claude Code, Codex, and Agy together:** `logdig backfill` reads sessions from all four tools in one run and treats them the same. Each note's front matter says which tool it came from (`agent: pi`, `agent: claude-code`, `agent: codex`, or `agent: agy`). Optional history folders are read automatically when present:
 
-**Summary backend:** `summaryBackend` defaults to `auto`. It uses Pi when `piCommand` is installed and Claude Code otherwise, so one run summarizes all sessions with one tool. Pin `pi` or `claude` to choose one. With `claude`, LogDig runs the `claude` command (`claudeCommand`, or `PI_JOURNAL_CLAUDE_COMMAND`) once per request, with no tools, no saved session, and no user hooks or slash commands. Set `model` to a Claude Code alias such as `haiku` or `sonnet`, or to a full model name, or to `provider/model` for Pi. Effort (`thinkingLevel`) accepts `default`, `low`, `medium`, `high`, `xhigh`, or `max` with Claude Code. Claude Code reports cost as a list-price estimate, not a billed amount. The Pi extension's `/journal` always uses Pi's models. Changing the backend or model can make cached summaries stale, so preview first.
+- Claude Code: `~/.claude/projects` (or `$CLAUDE_CONFIG_DIR/projects`), override with `PI_JOURNAL_CLAUDE_SESSION_DIR`
+- Codex: `~/.codex/sessions` (or `$CODEX_HOME/sessions`), override with `PI_JOURNAL_CODEX_SESSION_DIR`
+- Agy: `~/.gemini/antigravity-cli/brain` (or `$AGY_DATA_DIR/brain`), override with `PI_JOURNAL_AGY_SESSION_DIR`
+
+Set any history folder in `logdig config` to read another path, or enter `off` to skip it. Subagent transcripts are skipped. A resumed Claude Code session copies earlier records into a new file, so each record is counted once, in the earlier session. LogDig only reads those folders and never changes them.
+
+**Summary backend:** `summaryBackend` defaults to `auto`, which picks the first installed backend in order (`pi`, `claude`, `codex`, `agy`) so one run summarizes all sessions with one tool. Pin `pi`, `claude`, `codex`, or `agy` in `logdig config` (or `PI_JOURNAL_SUMMARY_BACKEND`) to choose one, or pass `--agent` for a single run. Each backend runs one-shot and isolated (no tools, no saved summary session) using its configured command (`piCommand`/`PI_JOURNAL_PI_COMMAND`, `claudeCommand`/`PI_JOURNAL_CLAUDE_COMMAND`, `codexCommand`/`PI_JOURNAL_CODEX_COMMAND`, `agyCommand`/`PI_JOURNAL_AGY_COMMAND`).
+
+- **Pi:** `provider/model` format (`pi --list-models`); thinking levels `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`
+- **Claude Code:** aliases (`haiku`, `sonnet`, `opus`) or full model names; effort levels `low`, `medium`, `high`, `xhigh`, `max` (reported cost is a list-price estimate, not billed)
+- **Codex:** model names such as `gpt-5.4` or `o3`; effort levels `off`, `minimal`, `low`, `medium`, `high`, `xhigh`
+- **Agy:** model names such as `gemini-helium-medium` (`agy models` lists available models, and `logdig config` displays them when choosing a model); effort levels `off`, `low`, `medium`, `high`, `xhigh`, `max`
+
+Switching `summaryBackend` in `logdig config` or `logdig init` clears incompatible saved model and thinking overrides automatically. The Pi extension's `/journal` uses Pi when `summaryBackend` is `auto` or `pi`, uses the configured backend when pinned to `claude`, `codex`, or `agy`, and also accepts `--agent`. Changing the backend or model does not rewrite existing summaries unless you pass `--force`.
 
 ## Commands
 
@@ -149,7 +162,7 @@ After a global install or `npm link`, use `logdig` from any directory. All comma
 
 ```text
 logdig init                         configure paths, summaries, and optional Pi integration
-logdig doctor                       check paths and Pi, with no model request
+logdig doctor                       check paths and summary backend, with no model request
 logdig config                       edit settings by number or name; q quits
 logdig --version                    show the installed version
 logdig backfill                     journal the last 3 calendar days
@@ -157,7 +170,7 @@ logdig backfill 7 --dry-run          preview seven days without changing anythin
 logdig backfill all --dry-run        preview every discoverable saved session
 logdig backfill 7                    journal seven days
 logdig backfill 7 --skip-today       journal seven complete days through yesterday
-logdig backfill 7 --model provider/model --thinking max
+logdig backfill 7 --agent agy --model gemini-helium-medium --thinking medium
 logdig backfill 7 --model default    ignore a saved model override for this run
 logdig backfill 7 --thinking default ignore a saved thinking override for this run
 logdig status                       show coverage for the last 3 calendar days
@@ -187,13 +200,14 @@ logdig pi-install
 Restart Pi or run `/reload`. Then, **inside Pi**:
 
 ```text
-/journal                           journal the current session
-/journal --force                   rewrite the current session's saved summary
-/journal backfill 1 --dry-run       preview today, including the active session
-/journal backfill                   journal the last 3 calendar days
-/journal backfill 7                 journal seven days
-/journal backfill all               journal every discoverable session
-/journal help                      show available commands
+/journal                                    journal the current session
+/journal --agent agy                        journal the current session with Agy for this run
+/journal --force                            rewrite the current session's saved summary
+/journal backfill 1 --dry-run               preview today, including the active session
+/journal backfill [--agent ...]             journal the last 3 calendar days
+/journal backfill 7                         journal seven days
+/journal backfill all                       journal every discoverable session
+/journal help                               show available commands
 ```
 
 The extension shows progress in Pi's status area, clears it when the operation ends, and tells you where the note and full summaries live. An empty session gets a next step rather than a false “saved” message.
@@ -206,7 +220,7 @@ CLI backfill uses Pi's normal startup model and existing authentication unless y
 
 `/journal` uses the current Pi model, including registered providers, unless a LogDig override is set. The preview needs no available model or authentication. `doctor` checks the executable but does not validate model authentication; open Pi and run `/login` if a real save reports an authentication problem.
 
-Choose a **thinking level** alongside the model in setup's advanced settings, or use `--thinking` for one CLI backfill. `--agent auto|pi|claude` picks Pi or Claude Code for one run and leaves the saved `summaryBackend` alone. Give it a model for that agent, such as `haiku` for Claude Code or `provider/model` for Pi. Supported values are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`; `default` removes the LogDig override. Saved settings use `thinkingLevel`, and `PI_JOURNAL_THINKING` overrides it. This applies to intermediate timeline extraction and final summaries, including `/journal` and automatic capture. Support and effort mapping depend on the model and Pi provider, so `max` is not necessarily a distinct supported tier on every model.
+Choose a **thinking level** alongside the model in setup's advanced settings, or use `--thinking` for one CLI backfill. `--agent auto|pi|claude|codex|agy` picks a summary backend for one run and leaves the saved `summaryBackend` alone. Give it a model for that agent (for example `haiku` for Claude Code, `gpt-5.4` for Codex, `gemini-helium-medium` for Agy, or `provider/model` for Pi). Supported values are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` (each backend enforces the subset it accepts); `default` removes the LogDig override. Saved settings use `thinkingLevel`, and `PI_JOURNAL_THINKING` overrides it. This applies to intermediate timeline extraction and final summaries, including `/journal` and automatic capture. Support and effort mapping depend on the model and backend, so `max` is not necessarily a distinct supported tier on every model.
 
 More thinking can help separate proposals, failed attempts, and verified outcomes, but can increase latency and token cost. Explicitly enabled thinking allows CLI requests up to 30 minutes each, rather than the usual five; providers may impose their own timeouts. With no LogDig override, CLI backfill keeps Pi's startup thinking policy, while `/journal` keeps its existing provider-default behavior and does **not** inherit the active session's thinking level. Select an explicit level for consistent control in both paths. A new thinking level applies to missing summaries. To rewrite saved summaries at that level, add `--force` for the days you choose, and preview first.
 
