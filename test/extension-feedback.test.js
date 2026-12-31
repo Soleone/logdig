@@ -251,10 +251,34 @@ test("shutdown capture reports per-session failures instead of silently swallowi
   await assert.rejects(readdir(f.settings.dailyDirectory), { code: "ENOENT" });
 });
 
-test("/journal rejects --agent because it always uses Pi", async (t) => {
+test("/journal uses configured non-Pi summaryBackend and accepts --agent overrides", { skip: process.platform === "win32" }, async (t) => {
   const f = await extensionFixture(t);
-  await f.command("backfill 1 --agent claude", f.ctx);
+  const callsPath = path.join(f.root, "agy-calls.jsonl");
+  const fakeAgy = path.join(f.root, "fake-agy.mjs");
+  await writeFile(fakeAgy, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+const summary = { small: "Summarized with Agy.", medium: "Goal and progress.", large: "A short timeline." };
+console.log(JSON.stringify({ status: "OK", response: JSON.stringify(summary), usage: { input_tokens: 10, output_tokens: 5 } }));
+`, { mode: 0o755 });
+
+  await saveSettings({ ...f.settings, summaryBackend: "pi", model: "test/fake", agyCommand: fakeAgy }, path.join(f.root, "settings.json"));
+  await f.command("--agent bogus", f.ctx);
   assert.equal(f.notifications.at(-1).level, "error");
-  assert.match(f.notifications.at(-1).message, /always uses Pi/);
-  assert.equal(f.model.calls, 0);
+  assert.match(f.notifications.at(-1).message, /--agent requires/);
+
+  await f.command("backfill 1 --agent agy", f.ctx);
+  assert.equal(f.notifications.at(-1).level, "success");
+  assert.equal(f.model.calls, 0, "Pi modelRegistry is not called when --agent selects Agy");
+
+  await saveSettings({ ...f.settings, summaryBackend: "agy", model: "gemini-helium-medium", thinkingLevel: "medium", agyCommand: fakeAgy }, path.join(f.root, "settings.json"));
+  await f.command("--force", f.ctx);
+  assert.equal(f.notifications.at(-1).level, "success");
+  assert.equal(f.model.calls, 0, "Pi modelRegistry is not called when summaryBackend is pinned to Agy");
+
+  const rawCalls = (await import("node:fs/promises")).readFile(callsPath, "utf8");
+  const calls = (await rawCalls).trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][calls[1].indexOf("--model") + 1], "gemini-helium-medium");
+  assert.equal(calls[1][calls[1].indexOf("--effort") + 1], "medium");
 });

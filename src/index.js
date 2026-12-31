@@ -3,7 +3,8 @@ import path from "node:path";
 import { JOURNAL_SYSTEM_PROMPT, summaryCachePolicy } from "./journal.js";
 import { historyDirectories } from "./session-sources.js";
 import { collectSessions, parseBackfillArgument, writeSessions } from "./session-runner.js";
-import { loadSettings } from "./settings.js";
+import { loadSettings, SUMMARY_BACKENDS, validateSettings } from "./settings.js";
+import { createSummaryClient } from "./summary-backends.js";
 import { progressStatus } from "./cli-status.js";
 
 function requireJournalSettings(settings) {
@@ -27,7 +28,37 @@ function currentSession(ctx) {
   return session;
 }
 
-// /journal runs inside Pi, so it uses Pi's models. Only a provider/model override applies here.
+// /journal runs inside Pi, so "auto" resolves to Pi; explicit non-Pi backends use their CLI client.
+function resolveExtensionBackend(settings, selectedAgent) {
+  if (selectedAgent !== undefined) {
+    const normalized = selectedAgent.trim().toLowerCase();
+    if (!SUMMARY_BACKENDS.includes(normalized)) {
+      throw new Error("--agent requires auto, pi, claude, codex, or agy");
+    }
+    return normalized === "auto" ? "pi" : normalized;
+  }
+  return !settings.summaryBackend || settings.summaryBackend === "auto" ? "pi" : settings.summaryBackend;
+}
+
+function parseAgentOption(args) {
+  let selectedAgent;
+  const rest = [];
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--agent") {
+      selectedAgent = args[++index];
+      if (!selectedAgent || selectedAgent.startsWith("-")) {
+        throw new Error("--agent requires auto, pi, claude, codex, or agy");
+      }
+    } else if (arg.startsWith("--agent=")) {
+      selectedAgent = arg.slice("--agent=".length);
+    } else {
+      rest.push(arg);
+    }
+  }
+  return { selectedAgent, rest };
+}
+
 function extensionModelClient(ctx, configured) {
   const settings = { ...configured, summaryBackend: "pi", model: configured.model?.includes("/") ? configured.model : undefined };
   let model = ctx.model;
@@ -66,6 +97,17 @@ function extensionModelClient(ctx, configured) {
   };
 }
 
+function summaryClientForExtension(ctx, settings, backendName, selectedAgent) {
+  if (backendName === "pi") return extensionModelClient(ctx, settings);
+  const switched = selectedAgent !== undefined && backendName !== settings.summaryBackend;
+  const generationSettings = validateSettings({
+    ...settings,
+    summaryBackend: backendName,
+    ...(switched ? { model: undefined, thinkingLevel: undefined } : {}),
+  });
+  return createSummaryClient(generationSettings);
+}
+
 function notify(ctx, message, level = "info") {
   if (ctx.hasUI) ctx.ui.notify(message, level);
   else console.log(message);
@@ -82,14 +124,12 @@ function journalProgress(ctx) {
 
 async function runBackfill(ctx, argument) {
   const settings = await journalSettings();
-  const args = argument.split(/\s+/).filter(Boolean);
-  if (args.some((arg) => arg === "--agent" || arg.startsWith("--agent="))) {
-    throw new Error("/journal always uses Pi. Use 'logdig backfill --agent <pi|claude|codex|agy>' in a terminal for another backend");
-  }
-  const dryRun = args.includes("--dry-run");
-  const force = args.includes("--force");
-  const rangeArgs = args.filter((arg) => !["--dry-run", "--force"].includes(arg));
-  if (rangeArgs.length > 1) throw new Error("Usage: /journal backfill [number-of-days|all] [--dry-run] [--force]");
+  const { selectedAgent, rest } = parseAgentOption(argument.split(/\s+/).filter(Boolean));
+  const backendName = resolveExtensionBackend(settings, selectedAgent);
+  const dryRun = rest.includes("--dry-run");
+  const force = rest.includes("--force");
+  const rangeArgs = rest.filter((arg) => !["--dry-run", "--force"].includes(arg));
+  if (rangeArgs.length > 1) throw new Error("Usage: /journal backfill [number-of-days|all] [--dry-run] [--force] [--agent auto|pi|claude|codex|agy]");
   const range = parseBackfillArgument(rangeArgs[0]);
   notify(ctx, dryRun ? "LogDig preview: no model requests or file changes." : "LogDig: checking recent sessions. Only missing summaries need model requests.");
   const found = await collectSessions({
@@ -98,7 +138,15 @@ async function runBackfill(ctx, argument) {
     days: range.days,
     currentSession: currentSession(ctx),
   });
-  const client = dryRun ? { cachePolicy: summaryCachePolicy(settings) } : extensionModelClient(ctx, settings);
+  const switched = selectedAgent !== undefined && backendName !== settings.summaryBackend;
+  const cacheSettings = {
+    ...settings,
+    summaryBackend: backendName,
+    ...(switched ? { model: undefined, thinkingLevel: undefined } : {}),
+  };
+  const client = dryRun
+    ? { cachePolicy: summaryCachePolicy(cacheSettings) }
+    : summaryClientForExtension(ctx, settings, backendName, selectedAgent);
   const result = await writeSessions(client, found.sessions, settings, { ...found, dryRun, force, onProgress: journalProgress(ctx) });
   const warnings = [...found.warnings, ...result.errors];
   const summaryCount = `${result.summariesCreated} ${result.summariesCreated === 1 ? "summary" : "summaries"}`;
@@ -119,11 +167,11 @@ async function runBackfill(ctx, argument) {
 
 function helpText() {
   return [
-    "/journal                 summarize and log the current session",
-    "/journal --force         rewrite the current session's saved summary",
-    "/journal backfill [N]    process sessions active in the last N days (default 3)",
-    "/journal backfill all    process every discoverable Pi session",
-    "/journal backfill 1 --dry-run    preview without model requests or file changes",
+    "/journal [--agent auto|pi|claude|codex|agy]     summarize and log the current session",
+    "/journal --force                                rewrite the current session's saved summary",
+    "/journal backfill [N] [--agent ...]             process sessions active in the last N days (default 3)",
+    "/journal backfill all                           process every discoverable session",
+    "/journal backfill 1 --dry-run                   preview without model requests or file changes",
     "Saved summaries are kept. Add --force to rewrite them for the selected sessions.",
     "",
     "Configure with 'logdig init' or, from a checkout, 'node ./bin/logdig.js init'.",
@@ -152,17 +200,24 @@ export default function (pi) {
           await runBackfill(ctx, rest.join(" "));
           return;
         }
-        const force = words.includes("--force");
-        const others = words.filter((word) => word !== "--force");
+        const { selectedAgent, rest: currentArgs } = parseAgentOption(words);
+        const force = currentArgs.includes("--force");
+        const others = currentArgs.filter((word) => word !== "--force");
         if ((others[0] && others[0] !== "current") || others.length > 1) {
           notify(ctx, helpText(), "warning");
           return;
         }
 
         const settings = await journalSettings();
+        const backendName = resolveExtensionBackend(settings, selectedAgent);
         const session = currentSession(ctx);
         if (!session) throw new Error("No active Pi session is available");
-        const result = await writeSessions(extensionModelClient(ctx, settings), [session], settings, { force, onProgress: journalProgress(ctx) });
+        const result = await writeSessions(
+          summaryClientForExtension(ctx, settings, backendName, selectedAgent),
+          [session],
+          settings,
+          { force, onProgress: journalProgress(ctx) },
+        );
         if (result.errors.length) throw new Error(result.errors.join("; "));
         if (!result.dailyPaths.length) {
           notify(ctx, "Nothing to journal yet. Send a message to Pi, then run /journal.");
@@ -195,7 +250,13 @@ export default function (pi) {
         days: 2,
         currentSession: currentSession(ctx),
       });
-      const result = await writeSessions(extensionModelClient(ctx, settings), found.sessions, settings, { ...found, onProgress: journalProgress(ctx) });
+      const backendName = resolveExtensionBackend(settings);
+      const result = await writeSessions(
+        summaryClientForExtension(ctx, settings, backendName),
+        found.sessions,
+        settings,
+        { ...found, onProgress: journalProgress(ctx) },
+      );
       const warnings = [...found.warnings, ...result.errors];
       if (warnings.length) console.error(`LogDig automatic capture needs attention:\n${warnings.join("\n")}\nRun 'logdig doctor', then retry with 'logdig backfill 3'.`);
     } catch (error) {
