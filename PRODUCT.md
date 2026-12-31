@@ -28,7 +28,7 @@ Originally made for Obsidian. Daily pages are ordinary Markdown with YYYY-MM-DD.
 - Small, Medium and Large summaries per work block; continuation links for resumed sessions.
 - Read-only dry run; real runs send selected, redacted evidence to the configured model and may incur charges.
 - Redaction is not a complete secret scanner. Summaries are not proof of completed work.
-- Saved Pi and Claude Code history, read together when present. Other coding-agent formats, such as Codex, are not supported yet.
+- Saved Pi, Claude Code, Codex, and Agy history, read together when present.
 
 ## Brand Commitments
 
