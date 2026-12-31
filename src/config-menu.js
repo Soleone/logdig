@@ -87,8 +87,12 @@ export async function editConfig(commandName = "logdig", { input = stdin, output
     throw error;
   };
   const ask = async (prompt) => {
-    rl.setPrompt(prompt);
-    rl.prompt();
+    // Piped input can end while its lines are still queued, and newer Node versions throw when prompting a closed interface.
+    if (rl.closed) output.write(prompt);
+    else {
+      rl.setPrompt(prompt);
+      rl.prompt();
+    }
     const answer = await answers.next();
     checkInterrupted();
     return answer.done ? "q" : answer.value.trim();

@@ -68,9 +68,9 @@ test("config lists aligned numbered settings, supports numbers above nine, saves
 
 test("names and keys select settings; ambiguous names and invalid numbers do not change anything", async (t) => {
   const w = await workspace(t);
-  const text = await menu(w, ["summary", "0", "16", "bogus", "ThinkingLevel", "off", "parallel", "1", "q"]);
+  const text = await menu(w, ["summary", "0", "20", "bogus", "ThinkingLevel", "off", "parallel", "1", "q"]);
   assert.match(text, /Please be more specific: 2\. Summary cache folder; 5\. Daily summary length/);
-  assert.match(text, /Choose a number from 1 to 15/);
+  assert.match(text, /Choose a number from 1 to 19/);
   assert.match(text, /Available values: default, off, minimal, low, medium, high, xhigh, max/);
   assert.equal((await saved(w)).thinkingLevel, "off");
   assert.equal((await saved(w)).concurrency, 1);
