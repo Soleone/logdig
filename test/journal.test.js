@@ -32,7 +32,7 @@ test("session cache stores all three layers and round-trips its metadata", () =>
   assert.equal(parsed.model, "test/fake");
   assert.equal(parsed.sourceFingerprint, "source-123");
   assert.equal(parsed.cacheFingerprint, "cache-123");
-  assert.equal(parsed.summaryVersion, "work-block-layers-v4");
+  assert.equal(parsed.summaryVersion, "work-block-layers-v5");
   assert.deepEqual(parsed.summary, summary);
   assert.match(markdown, /^# Small/m);
   assert.match(markdown, /^# Medium/m);
@@ -270,7 +270,10 @@ test("final prompt requests natural subject-light wording and current-block date
   assert.doesNotMatch(prompt, /Known local work-block dates:.*2026-09-25/);
   assert.match(prompt, /completed commits versus edits still awaiting commit/);
   assert.match(prompt, /running tests is not editing test files/);
-  assert.match(prompt, /briefly attribute it as reported/);
+  assert.match(prompt, /In medium and large, when success is supported only by an assistant conclusion, briefly attribute it as reported/);
+  assert.match(prompt, /small: what came out of this block/);
+  assert.match(prompt, /Leave the process out of small/);
+  assert.match(prompt, /Never present a proposal or unfinished work as done/);
   assert.match(prompt, /Avoid repetitive hedging/);
 });
 
@@ -307,7 +310,7 @@ test("prompt and format version changes keep existing summaries until a forced r
   ])).digest("hex");
   const markdown = (await readFile(current.sessionPath, "utf8"))
     .replace(`cacheFingerprint: "${current.cacheFingerprint}"`, `cacheFingerprint: "${oldFingerprint}"`)
-    .replace('summaryVersion: "work-block-layers-v4"', 'summaryVersion: "work-block-layers-v3"');
+    .replace('summaryVersion: "work-block-layers-v5"', 'summaryVersion: "work-block-layers-v3"');
   await writeFile(current.sessionPath, markdown);
 
   const inspected = await inspectSessionSummary(client, root, session);

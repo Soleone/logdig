@@ -5,7 +5,7 @@ import { BACKEND_NAMES, listBackendEfforts, listBackendModels, listInstalledBack
 import { createPromptIO, DEFAULT_PROMPTS, pickModel, pickProvider, pickThinking, promptTextField, validateFolderField } from "./prompt-flows.js";
 
 const SUMMARY_LENGTH_OPTIONS = [
-  { value: "small", label: "Small", hint: "1-3 sentences" },
+  { value: "small", label: "Small", hint: "the outcome, in 1-2 sentences" },
   { value: "medium", label: "Medium", hint: "goal, progress, status, next" },
   { value: "large", label: "Large", hint: "chronological timeline" },
 ];
