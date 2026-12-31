@@ -12,11 +12,11 @@
     "hero": "docs/launch/assets/hero.png",
     "motion": "docs/launch/assets/demo.webp",
     "video": "docs/launch/assets/demo.mp4",
-    "capture": "npm run demo:capture"
+    "capture": "pnpm demo:capture"
   },
   "demo": {
     "strategy": "browser-terminal",
-    "local": "npm run demo",
+    "local": "pnpm demo",
     "externals": [
       {
         "name": "LLM summaries via Pi",

@@ -46,7 +46,7 @@ Lato by Łukasz Dziedzic is bundled unmodified under the SIL Open Font License; 
 From a checkout with Node.js 22.19+:
 
 ```sh
-npm run demo
+pnpm demo
 ```
 
 This writes a **new temporary directory** and prints its path. Open its `index.html` for the local preview. It includes `recording.json`, `terminal.ansi`, ten synthetic JSONL sessions, and the real generated Markdown vault. A caller-supplied output path must not exist, including symlink aliases. Nothing is reset or deleted.
@@ -54,9 +54,9 @@ This writes a **new temporary directory** and prints its path. Open its `index.h
 For automatic media export, install `agent-browser` and its browser separately, and have FFmpeg on PATH. These are developer tools, not LogDig dependencies. On WSL, use the Linux browser. No Remotion or React installation is needed.
 
 ```sh
-npm run demo:capture
+pnpm demo:capture
 # Or retain the output under a new chosen directory:
-npm run demo:capture -- /tmp/logdig-reveal-new-take
+pnpm demo:capture -- /tmp/logdig-reveal-new-take
 ```
 
 The command uses its own isolated browser session, waits for local fonts, captures the still, records the replay, exports MP4/WebP/GIF, and closes the browser. Output remains outside the repository unless explicitly chosen otherwise. Inspect the actual exports before replacing committed assets:

@@ -11,9 +11,7 @@ const exec = promisify(execFile);
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 
 function runNpm(args, options) {
-  return process.env.npm_execpath
-    ? exec(process.execPath, [process.env.npm_execpath, ...args], options)
-    : exec("npm", args, { ...options, shell: process.platform === "win32" });
+  return exec("npm", args, { ...options, shell: process.platform === "win32" });
 }
 
 test("npm tarball installs a working PATH command without runtime dependencies", { timeout: 60_000 }, async (t) => {

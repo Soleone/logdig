@@ -2,7 +2,7 @@
   "only-version": true,
   "hooks": {
     "before:init": "pnpm whoami",
-    "before:bump": "npm test"
+    "before:bump": "pnpm test"
   },
   "git": {
     "requireBranch": "main",

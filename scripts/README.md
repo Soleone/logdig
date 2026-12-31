@@ -86,5 +86,5 @@ Local tests run entirely with fake responses and temporary files:
 
 ```sh
 node --test test/eval.test.js test/pi-client.test.js
-npm test
+pnpm test
 ```

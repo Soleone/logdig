@@ -60,8 +60,8 @@ Saved sessions are the source of truth; summaries are a memory aid. Run one save
 ## Development
 
 ```sh
-npm ci
-npm test
+pnpm install --frozen-lockfile
+pnpm test
 npm link
 ```
 

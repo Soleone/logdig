@@ -44,16 +44,11 @@
     "test": "node --test",
     "demo": "node scripts/demo.js",
     "demo:capture": "node scripts/capture-demo.js",
-    "prepublishOnly": "npm test",
+    "prepublishOnly": "pnpm test",
     "release": "release-it",
-    "release:dry-run": "pnpm whoami && npm test && release-it --dry-run"
+    "release:dry-run": "pnpm whoami && pnpm test && release-it --dry-run"
   },
   "devDependencies": {
     "release-it": "^20.2.1"
-  },
-  "overrides": {
-    "release-it": {
-      "undici": "^7.30.0"
-    }
   }
 }
