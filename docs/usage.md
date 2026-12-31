@@ -38,7 +38,7 @@ For a comfortable first try:
 
 `doctor` checks folder access and Pi availability without requesting a summary. It reports broken paths and a missing Pi executable together, with a next step for each. Interactive terminals use colored Nerd Font status icons; set `LOGDIG_ICONS=0` for text markers, and `NO_COLOR` to disable color.
 
-**`--dry-run` never calls Pi, writes files, or creates folders.** It shows the projects, dates, destination files, matching cached summaries, and sessions that would need model requests. The preview does not print transcript excerpts.
+**`--dry-run` never calls Pi, writes files, or creates folders.** It draws one square per work period, by day: empty squares still need a summary, filled ones already have one, with totals below. Add `--verbose` to list every work period with its destination files instead. The preview does not print transcript excerpts.
 
 When the preview looks right:
 

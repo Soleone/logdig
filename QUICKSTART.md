@@ -42,7 +42,7 @@ logdig status 7
 logdig backfill 1 --dry-run
 ```
 
-`status` counts **logged**, **stale**, and **new** work blocks, with reusable summaries counted separately from blocks needing summarization. It is read-only. The backfill preview shows projects, dates, destination files, cache hits, and which blocks need summarizing. **Neither command makes model requests or changes files.** The preview does not display transcript excerpts.
+`status` counts **logged**, **stale**, and **new** work blocks, with reusable summaries counted separately from blocks needing summarization. It is read-only. The backfill preview draws one square per work period: empty squares still need a summary, filled ones already have one. Add `--verbose` to list each block with its destination files. **Neither command makes model requests or changes files.** The preview does not display transcript excerpts.
 
 `1` means conversation activity today in your chosen timezone. Continuous overnight work stays on its starting day, so today's backfill may update yesterday's note. Resuming on a later date after at least four hours without conversation activity starts a linked continuation entry. If its preceding snapshot is missing, preview explicitly includes the earlier block needed for that link. If nothing happened today:
 

@@ -53,8 +53,9 @@ function datesBetween(first, last) {
 const isFinished = (period) => period.state === "done" || period.state === "failed";
 
 // One square per work period, laid out before the run and filled in place as each period finishes.
+// A dry run fills only the periods that already have a summary; the empty ones are what a real run would do.
 export function createBackfillMap({
-  rangeLabel, firstDate, lastDate, concurrency,
+  rangeLabel, firstDate, lastDate, concurrency, dryRun = false,
   stream = process.stdout,
   icons = process.env.LOGDIG_ICONS !== "0",
   noColor = process.env.NO_COLOR !== undefined,
@@ -121,11 +122,17 @@ export function createBackfillMap({
     const all = [...periods.values()];
     const finished = all.filter(isFinished).length;
     const failed = all.filter((period) => period.state === "failed").length;
-    const parts = [`${style(BOLD, "LogDig backfill")}${style(DIM, ` · ${rangeLabel}`)}`];
+    const parts = [`${style(BOLD, dryRun ? "LogDig preview" : "LogDig backfill")}${style(DIM, ` · ${rangeLabel}`)}`];
     if (shown < 1) return [...parts, `${Math.round(all.length * shown)} found`].join(style(DIM, " · "));
-    parts.push(style(BOLD, `${finished}/${all.length}`), style(DIM, formatElapsed(now - startedAt)));
+    const checked = all.filter((period) => period.checked).length;
+    if (dryRun && final && checked === all.length) {
+      parts.push(`${all.length} work period${all.length === 1 ? "" : "s"}`, style(BOLD, `${all.length - finished} to summarize`));
+      if (failed) parts.push(style(RED, `${failed} failed`));
+      return parts.join(style(DIM, " · "));
+    }
+    parts.push(style(BOLD, dryRun ? `${checked}/${all.length} checked` : `${finished}/${all.length}`), style(DIM, formatElapsed(now - startedAt)));
     if (failed) parts.push(style(RED, `${failed} failed`));
-    if (final) parts.push(finished === all.length ? style(GREEN, "finished") : style(RED, "stopped"));
+    if (final) parts.push(checked === all.length ? style(GREEN, "finished") : style(RED, "stopped"));
     return parts.join(style(DIM, " · "));
   }
 
@@ -162,10 +169,10 @@ export function createBackfillMap({
     // Permanent output may scroll, but a map that never fit is left behind in its shortest form.
     const groups = groupings.find((candidate) => lineCount(candidate) <= mapCapacity())
       || groupings.reduce((shortest, candidate) => lineCount(candidate) < lineCount(shortest) ? candidate : shortest);
-    return [headerLine(now, { final: true, shown: 1 }), "", ...mapLines(groups, now, { final: true, revealed: Infinity }), "", ...projectKey()];
+    return [headerLine(now, { final: true, shown: 1 }), "", ...mapLines(groups, now, { final: true, revealed: Infinity }), "", ...projectKey(), ...(dryRun ? ["", `  ${symbols.waiting} needs a summary   ${symbols.done} already summarized`] : [])];
   }
 
-  const visibleWorkers = () => Math.min(concurrency, Math.max(1, Math.floor((stream.rows || 24) / 4)));
+  const visibleWorkers = () => dryRun ? 0 : Math.min(concurrency, Math.max(1, Math.floor((stream.rows || 24) / 4)));
   // Header, two blank lines and the cursor's own line surround the map and the workers.
   const mapCapacity = () => Math.max(1, (stream.rows || 24) - 4 - visibleWorkers());
 
@@ -213,12 +220,14 @@ export function createBackfillMap({
     // Skipped and unreadable sessions have no square; the CLI reports them after the run.
     if (!period) return;
     if (event.phase === "complete" || event.phase === "error") {
+      period.checked = true;
+      if (dryRun && event.phase === "complete" && !event.summaryReused) return;
       period.state = event.phase === "complete" ? "done" : "failed";
       period.finishedAt = Date.now();
       // A period can fail before it ever reaches a worker row.
       const worker = workers.indexOf(period);
       if (worker !== -1) workers[worker] = undefined;
-    } else if (period.state === "waiting") {
+    } else if (period.state === "waiting" && !dryRun) {
       period.state = "active";
       period.startedAt = Date.now();
       workers[workers.indexOf(undefined)] = period;

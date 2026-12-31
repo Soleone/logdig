@@ -104,6 +104,7 @@ test("preview anchors overnight work to its starting timestamp, skips empty and 
   assert.deepEqual(result.dailyPaths, [path.join(settings.dailyDirectory, "2026-09-27.md")]);
   assert.equal(progress.at(-1).time, "23:00");
   assert.equal(progress.at(-1).project, "demo");
+  assert.equal(progress.at(-1).summaryReused, false);
   assert.deepEqual(await readdir(root), []);
 });
 

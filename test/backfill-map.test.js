@@ -160,3 +160,26 @@ test("text markers replace symbols when icons are off, and an empty plan draws n
   emptyMap.close();
   assert.equal(empty.output, "");
 });
+
+test("a dry run fills only periods that already have a summary", (t) => {
+  const { stream, map, tick } = fixture(t, periodsOn("2026-12-28", ["atlas", "relay", "atlas"]), { dryRun: true });
+  map.onProgress(start("2026-12-28-0"));
+  map.onProgress({ ...complete("2026-12-28-0"), summaryReused: false });
+  map.onProgress({ ...complete("2026-12-28-1"), summaryReused: true });
+  tick(1000);
+  assert.match(stream.screen()[0], /LogDig preview · last 3 days · 2\/3 checked/);
+  assert.match(stream.rowOf("Mon Dec 28"), /□ ■ □ +1\/3$/);
+  assert.doesNotMatch(stream.screen().join("\n"), /idle/);
+
+  map.onProgress({ ...complete("2026-12-28-2"), summaryReused: false });
+  map.close();
+  assert.match(stream.screen()[0], /3 work periods · 2 to summarize$/);
+  assert.match(stream.screen().at(-1), /□ needs a summary +■ already summarized/);
+});
+
+test("an interrupted dry run says it stopped instead of reporting totals", (t) => {
+  const { stream, map } = fixture(t, periodsOn("2026-12-28", ["atlas", "relay"]), { dryRun: true });
+  map.onProgress({ ...complete("2026-12-28-0"), summaryReused: false });
+  map.close();
+  assert.match(stream.screen()[0], /1\/2 checked .* stopped$/);
+});

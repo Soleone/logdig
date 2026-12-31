@@ -255,9 +255,9 @@ async function backfill(args) {
     return;
   }
 
-  const showMap = process.stdout.isTTY && process.env.TERM !== "dumb" && !dryRun && !verbose;
+  const showMap = process.stdout.isTTY && process.env.TERM !== "dumb" && !verbose;
   if (showMap) {
-    console.log("Each square is one work period. Summarizing may take a few minutes.");
+    console.log(`Each square is one work period.${dryRun ? "" : " Summarizing may take a few minutes."}`);
   } else {
     console.log("Results are shown in session order; processing remains parallel.");
     console.log("One result per work period; resumed sessions may have multiple dated rows.");
@@ -270,6 +270,7 @@ async function backfill(args) {
       firstDate: found.firstDate,
       lastDate: found.lastDate,
       concurrency: settings.concurrency,
+      dryRun,
     })
     : createBackfillProgress({ total: found.sessions.length, concurrency: settings.concurrency, dryRun });
   const interrupt = () => { cleanupProgress(); process.kill(process.pid, "SIGINT"); };

@@ -390,6 +390,7 @@ export async function writeSessions(modelClient, sessions, settings, range = {})
           ...blockProgress,
           phase: "complete",
           prerequisite,
+          summaryReused: cached.reused,
           sessionPath: cached.sessionPath,
           dailyPath: dailyEntry.dailyPath,
           status: range.dryRun ? "PREVIEW" : dailyEntry.updated ? "UPDATED" : dailyEntry.appended ? "SAVED" : "CURRENT",
