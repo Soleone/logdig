@@ -156,8 +156,7 @@ function usageOf(record) {
   };
 }
 
-export function agySessionFromJsonl(text, sourcePath = "<session>", metadata) {
-  const records = parseRecords(text);
+function agySessionFromRecords(records, sourcePath, metadata) {
   const id = conversationIdFromPath(sourcePath);
   if (!id || !records.length) throw new Error(`${sourcePath}: empty or invalid Agy transcript`);
 
@@ -235,4 +234,21 @@ export function agySessionFromJsonl(text, sourcePath = "<session>", metadata) {
   }
 
   return { header, entries, sourcePath };
+}
+
+export function agySessionFromJsonl(text, sourcePath = "<session>", metadata) {
+  return agySessionFromRecords(parseRecords(text), sourcePath, metadata);
+}
+
+export async function agySessionFromLines(lines, sourcePath = "<session>", metadata) {
+  const records = [];
+  for await (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      records.push(JSON.parse(line));
+    } catch {
+      // Agy may still be writing the last line of an active conversation.
+    }
+  }
+  return agySessionFromRecords(records, sourcePath, metadata);
 }

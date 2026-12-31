@@ -152,54 +152,64 @@ function addAssistantEntry(record, entries, messages, toolNames) {
   }
 }
 
-export function claudeSessionFromJsonl(text, sourcePath = "<session>") {
+function createClaudeParser(sourcePath) {
   let id;
   let cwd;
   let timestamp;
   const entries = [];
   const messages = new Map();
   const toolNames = new Map();
+
+  return {
+    push(line) {
+      if (line.trim().length === 0) return;
+      let record;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        // Claude Code may still be writing the last line of an active session.
+        return;
+      }
+      if (!record) return;
+      if (id === undefined && typeof record.sessionId === "string") id = record.sessionId;
+      if (cwd === undefined && typeof record.cwd === "string") cwd = record.cwd;
+      if (timestamp === undefined && typeof record.timestamp === "string") timestamp = record.timestamp;
+      // Subagent and meta records are not the user's own conversation.
+      if (!record.isSidechain && !record.isMeta && record.message) {
+        if (record.type === "user") addUserEntries(record, entries, toolNames);
+        else if (record.type === "assistant") addAssistantEntry(record, entries, messages, toolNames);
+      }
+    },
+    finish() {
+      if (!id) throw new Error(`${sourcePath}: missing Claude Code session id`);
+      return {
+        header: { type: "session", id, cwd: cwd || "", timestamp },
+        entries,
+        sourcePath,
+      };
+    },
+  };
+}
+
+export function claudeSessionFromJsonl(text, sourcePath = "<session>") {
+  const parser = createClaudeParser(sourcePath);
   let start = 0;
 
   while (start <= text.length) {
     const newline = text.indexOf("\n", start);
     const end = newline === -1 ? text.length : newline;
-    if (end > start) {
-      const line = text.slice(start, end);
-      if (line.trim().length > 0) {
-        let record;
-        try {
-          record = JSON.parse(line);
-        } catch {
-          // Claude Code may still be writing the last line of an active session.
-          record = undefined;
-        }
-        if (record) {
-          if (id === undefined && typeof record.sessionId === "string") id = record.sessionId;
-          if (cwd === undefined && typeof record.cwd === "string") cwd = record.cwd;
-          if (timestamp === undefined && typeof record.timestamp === "string") timestamp = record.timestamp;
-          // Subagent and meta records are not the user's own conversation.
-          if (!record.isSidechain && !record.isMeta && record.message) {
-            if (record.type === "user") addUserEntries(record, entries, toolNames);
-            else if (record.type === "assistant") addAssistantEntry(record, entries, messages, toolNames);
-          }
-        }
-      }
-    }
+    if (end > start) parser.push(text.slice(start, end));
     if (newline === -1) break;
     start = newline + 1;
   }
 
-  if (!id) throw new Error(`${sourcePath}: missing Claude Code session id`);
+  return parser.finish();
+}
 
-  const header = {
-    type: "session",
-    id,
-    cwd: cwd || "",
-    timestamp,
-  };
-
-  return { header, entries, sourcePath };
+export async function claudeSessionFromLines(lines, sourcePath = "<session>") {
+  const parser = createClaudeParser(sourcePath);
+  for await (const line of lines) parser.push(line);
+  return parser.finish();
 }
 
 // A resumed Claude Code session copies its earlier records into a new file, so

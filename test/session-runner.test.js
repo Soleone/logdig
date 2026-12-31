@@ -4,7 +4,9 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { collectSessions, parseBackfillArgument, writeSessions } from "../src/session-runner.js";
-import { sessionFromJsonl } from "../src/transcript.js";
+import { claudeSessionFromJsonl, claudeSessionFromLines } from "../src/claude-transcript.js";
+import { pickBackfillRange } from "../src/prompt-flows.js";
+import { sessionFromJsonl, sessionFromLines } from "../src/transcript.js";
 
 function sessionFile(id, timestamp) {
   return [
@@ -126,4 +128,32 @@ test("missing saved history gives a useful warning while still including the act
   const result = await collectSessions({ sessionDirectory: path.join(root, "missing"), timeZone: "UTC", currentSession });
   assert.deepEqual(result.sessions.map((session) => session.header.id), ["live"]);
   assert.match(result.warnings[0], /history folder not found.*logdig config/);
+});
+
+test("streaming line parsers match string parsers for Pi and Claude transcripts", async () => {
+  const piText = sessionFile("stream-pi", Date.parse("2026-12-30T12:00:00Z"));
+  assert.deepEqual(await sessionFromLines(piText.split("\n"), "pi.jsonl"), sessionFromJsonl(piText, "pi.jsonl"));
+
+  const claudeText = [
+    JSON.stringify({ sessionId: "stream-claude", cwd: "/work/demo", timestamp: "2026-12-30T12:00:00Z", uuid: "u1", type: "user", message: { role: "user", content: "Hello" } }),
+    JSON.stringify({ sessionId: "stream-claude", cwd: "/work/demo", timestamp: "2026-12-30T12:00:05Z", uuid: "a1", type: "assistant", message: { id: "m1", role: "assistant", content: [{ type: "text", text: "Done" }], stop_reason: "end_turn" } }),
+  ].join("\n");
+  assert.deepEqual(await claudeSessionFromLines(claudeText.split("\n"), "claude.jsonl"), claudeSessionFromJsonl(claudeText, "claude.jsonl"));
+});
+
+test("pickBackfillRange defaults to all, offers 90/30/7/3/1 days in order, and cancels cleanly", async () => {
+  let received;
+  const choice = await pickBackfillRange({
+    select: async (options) => { received = options; return "30"; },
+    isCancel: () => false,
+  }, { dryRun: true });
+  assert.equal(choice, "30");
+  assert.equal(received.initialValue, "all");
+  assert.deepEqual(received.options.map((o) => o.value), ["all", "90", "30", "7", "3", "1"]);
+
+  const cancelSymbol = Symbol("cancel");
+  await assert.rejects(
+    () => pickBackfillRange({ select: async () => cancelSymbol, isCancel: (v) => v === cancelSymbol, cancel: () => {} }),
+    (error) => error.code === "LOGDIG_BACKFILL_CANCELLED",
+  );
 });

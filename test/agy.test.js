@@ -252,3 +252,55 @@ console.log(JSON.stringify({
   assert.match(daily, /## agy-app/);
   assert.match(daily, /Shipped Agy support\./);
 });
+
+test("agyHistoryDirectory discovers T3 Code Antigravity brains alongside CLI brain and collects from both", async (t) => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "logdig-t3-agy-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+
+  const cliBrain = path.join(home, ".gemini", "antigravity-cli", "brain");
+  const t3Root = path.join(home, ".t3", "userdata", "providers", "antigravity", "hash-1", "antigravity-acp");
+  const t3Brain = path.join(t3Root, "brain");
+
+  assert.equal(await agyHistoryDirectory({}, { env: {}, home }), undefined);
+
+  await mkdir(t3Brain, { recursive: true });
+  assert.equal(await agyHistoryDirectory({}, { env: {}, home }), t3Brain);
+
+  await mkdir(cliBrain, { recursive: true });
+  assert.deepEqual(await agyHistoryDirectory({}, { env: {}, home }), [cliBrain, t3Brain]);
+  assert.equal(await agyHistoryDirectory({ agySessionDirectory: false }, { env: {}, home }), undefined);
+
+  const db = new DatabaseSync(path.join(t3Root, "conversation_summaries.db"));
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      workspace_uris TEXT NOT NULL,
+      parent_conversation_id TEXT NOT NULL DEFAULT '',
+      nesting_depth INTEGER NOT NULL DEFAULT 0,
+      spawner_conversation_id TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  db.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)").run("t3-conv", JSON.stringify(["file:///work/t3-app"]), "", 0, "");
+  db.close();
+
+  const now = Date.now();
+  const makeTranscript = (prompt) => [
+    { step_index: 0, type: "USER_INPUT", created_at: new Date(now - 60_000).toISOString(), content: prompt },
+    { step_index: 1, type: "PLANNER_RESPONSE", created_at: new Date(now - 50_000).toISOString(), content: "Done." },
+  ].map((r) => JSON.stringify(r)).join("\n");
+
+  const cliLogs = path.join(cliBrain, "cli-conv", ".system_generated", "logs");
+  await mkdir(cliLogs, { recursive: true });
+  await writeFile(path.join(cliLogs, "transcript.jsonl"), makeTranscript("From CLI"));
+
+  const t3Logs = path.join(t3Brain, "t3-conv", ".system_generated", "logs");
+  await mkdir(t3Logs, { recursive: true });
+  await writeFile(path.join(t3Logs, "transcript.jsonl"), makeTranscript("From T3"));
+
+  const collected = await collectSessions({
+    agySessionDirectory: await agyHistoryDirectory({}, { env: {}, home }),
+    timeZone: "UTC",
+  });
+  assert.deepEqual(collected.sessions.map((s) => s.header.id).sort(), ["cli-conv", "t3-conv"]);
+  assert.equal(collected.sessions.find((s) => s.header.id === "t3-conv").header.cwd, "/work/t3-app");
+});

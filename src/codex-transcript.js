@@ -93,8 +93,7 @@ function usageOf(usage) {
   };
 }
 
-export function codexSessionFromJsonl(text, sourcePath = "<session>") {
-  const records = parseRecords(text);
+function codexSessionFromRecords(records, sourcePath) {
   const metaRecord = records.find((record) => record.type === "session_meta");
   const meta = metaRecord?.payload;
   const id = meta?.id || meta?.session_id;
@@ -197,4 +196,21 @@ export function codexSessionFromJsonl(text, sourcePath = "<session>") {
   });
 
   return { header, entries, sourcePath };
+}
+
+export function codexSessionFromJsonl(text, sourcePath = "<session>") {
+  return codexSessionFromRecords(parseRecords(text), sourcePath);
+}
+
+export async function codexSessionFromLines(lines, sourcePath = "<session>") {
+  const records = [];
+  for await (const line of lines) {
+    if (!line.trim()) continue;
+    try {
+      records.push(JSON.parse(line));
+    } catch {
+      // Codex may still be writing the last line of an active session.
+    }
+  }
+  return codexSessionFromRecords(records, sourcePath);
 }

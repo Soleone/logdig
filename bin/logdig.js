@@ -11,6 +11,7 @@ import { environmentOverrides, loadSettings, SUMMARY_BACKENDS, validateSettings 
 import { checkDirectory } from "../src/directories.js";
 import { configureLogDig } from "../src/setup.js";
 import { editConfig } from "../src/config-menu.js";
+import { DEFAULT_PROMPTS, pickBackfillRange } from "../src/prompt-flows.js";
 import { statusPrefix, statusPrefixWidth } from "../src/cli-status.js";
 import { createBackfillProgress } from "../src/backfill-progress.js";
 
@@ -81,7 +82,11 @@ async function doctor() {
   const checks = [
     ...SESSION_CODECS
       .filter((codec) => directories[codec.directorySetting])
-      .map((codec) => [codec.label, directories[codec.directorySetting], false]),
+      .flatMap((codec) => {
+        const resolved = directories[codec.directorySetting];
+        const list = Array.isArray(resolved) ? resolved : [resolved];
+        return list.map((directory) => [codec.label, directory, false]);
+      }),
     ["Summary cache", settings.cacheDirectory, true],
     ["Daily notes", settings.dailyDirectory, true],
   ];
@@ -203,8 +208,11 @@ async function backfill(args) {
   const generationSettings = validateSettings({ ...settings, summaryBackend: backendName, model: selectedModel, thinkingLevel: selectedThinking });
   selectedModel = generationSettings.model;
   selectedThinking = generationSettings.thinkingLevel;
-  const range = parseBackfillArgument(daysArgument);
   requireJournalPaths(settings);
+  if (daysArgument === undefined && process.stdin.isTTY && process.stdout.isTTY) {
+    daysArgument = await pickBackfillRange(DEFAULT_PROMPTS, { dryRun, skipToday });
+  }
+  const range = parseBackfillArgument(daysArgument);
 
   console.log(`${dryRun ? "Preview" : "Backfill"}: ${range.all ? "all saved sessions" : `last ${range.days}${skipToday ? " complete" : ""} day${range.days === 1 ? "" : "s"}`} (${settings.timeZone})${skipToday ? " · skipping today" : ""}`);
   console.log(`Daily notes: ${settings.dailyDirectory} (${settings.dailyHeader}, ${settings.dailySummary})`);
@@ -424,7 +432,7 @@ function helpText() {
     "                                      --agent picks Pi, Claude Code, Codex, or Agy for this run only",
     "                                      [--model model|provider/model|default]",
     "                                      [--thinking default|off|minimal|low|medium|high|xhigh|max]",
-    "                                      journal saved sessions (default: last 3 days)",
+    "                                      journal saved sessions (interactive: prompts; non-interactive default: last 3 days)",
     "  logdig status [N|all] [--json] [--skip-today]",
     "                                      show journal coverage (default: last 3 days; read-only)",
     "  logdig pi-install | pi-uninstall     add or remove /journal integration",
@@ -497,5 +505,5 @@ async function main() {
 
 main().catch((error) => {
   console.error(`logdig: ${error.message}`);
-  process.exitCode = ["LOGDIG_SETUP_CANCELLED", "LOGDIG_CONFIG_CANCELLED"].includes(error.code) ? 130 : 1;
+  process.exitCode = ["LOGDIG_SETUP_CANCELLED", "LOGDIG_CONFIG_CANCELLED", "LOGDIG_BACKFILL_CANCELLED"].includes(error.code) ? 130 : 1;
 });

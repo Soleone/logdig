@@ -1,5 +1,7 @@
+import { createReadStream } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { appendDailyEntry, dailyEntryId, inspectDailyEntry, inspectSessionSummary, listJournaledSessions, saveSessionSummary } from "./journal.js";
 import { SESSION_CODECS } from "./session-sources.js";
 import { localParts, localTimeFormatter, sessionMetrics } from "./transcript.js";
@@ -8,6 +10,22 @@ import { assignLegacyBlocks, blockInRange, workBlocksForSession } from "./work-b
 
 const DIR_SCAN_CONCURRENCY = 16;
 const FILE_READ_CONCURRENCY = 24;
+// Stream JSONL files above 64 MiB line-by-line so oversized transcripts never hit V8's max string length.
+const LARGE_FILE_BYTES = 64 * 1024 * 1024;
+
+async function parseSessionFile(file, codec, metadata, fileSize) {
+  if (fileSize > LARGE_FILE_BYTES && codec.parseLines) {
+    const input = createReadStream(file, { encoding: "utf8" });
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    try {
+      return await codec.parseLines(lines, file, metadata);
+    } finally {
+      lines.close();
+      input.destroy();
+    }
+  }
+  return codec.parse(await readFile(file, "utf8"), file, metadata);
+}
 
 function createLimiter(limit) {
   let active = 0;
@@ -124,24 +142,30 @@ export async function collectSessions({
   const modifiedAfter = days ? now - (days + 1 + Number(skipToday)) * 86400000 : undefined;
 
   const codecResults = await Promise.all(SESSION_CODECS.map(async (codec) => {
-    const directory = folders[codec.directorySetting];
-    if (!directory) return { codec, warnings: [], loaded: [] };
-    const found = await findSessionFiles(directory, codec.missingWarning(directory), codec.matchFile);
-    const metadata = found.files.length && codec.prepareDirectory ? await codec.prepareDirectory(directory) : undefined;
-    const candidateFiles = found.files.filter((file) => file !== currentPath);
-    const loaded = await mapConcurrent(candidateFiles, FILE_READ_CONCURRENCY, async (file) => {
-      try {
-        if (modifiedAfter) {
+    const configured = folders[codec.directorySetting];
+    const directories = Array.isArray(configured) ? configured : configured ? [configured] : [];
+    if (!directories.length) return { codec, warnings: [], loaded: [] };
+    const perDirectory = await Promise.all(directories.map(async (directory) => {
+      const found = await findSessionFiles(directory, codec.missingWarning(directory), codec.matchFile);
+      const metadata = found.files.length && codec.prepareDirectory ? await codec.prepareDirectory(directory) : undefined;
+      const candidateFiles = found.files.filter((file) => file !== currentPath);
+      const loaded = await mapConcurrent(candidateFiles, FILE_READ_CONCURRENCY, async (file) => {
+        try {
           const fileStat = await stat(file);
-          if (fileStat.mtimeMs < modifiedAfter) return undefined;
+          if (modifiedAfter && fileStat.mtimeMs < modifiedAfter) return undefined;
+          const session = await parseSessionFile(file, codec, metadata, fileStat.size);
+          return { session: { ...session, agent: codec.agent } };
+        } catch (error) {
+          return { warning: `${path.basename(file)}: ${error.message}` };
         }
-        const session = codec.parse(await readFile(file, "utf8"), file, metadata);
-        return { session: { ...session, agent: codec.agent } };
-      } catch (error) {
-        return { warning: `${path.basename(file)}: ${error.message}` };
-      }
-    });
-    return { codec, warnings: found.warnings, loaded };
+      });
+      return { warnings: found.warnings, loaded };
+    }));
+    return {
+      codec,
+      warnings: perDirectory.flatMap((item) => item.warnings),
+      loaded: perDirectory.flatMap((item) => item.loaded),
+    };
   }));
 
   const endTimes = new WeakMap();

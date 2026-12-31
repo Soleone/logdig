@@ -5,6 +5,36 @@ import { listBackendModels, listInstalledBackends, resolveSummaryBackend, summar
 
 export const DEFAULT_PROMPTS = clack;
 
+export const BACKFILL_RANGE_OPTIONS = [
+  { value: "all", label: "Everything", hint: "all saved sessions" },
+  { value: "90", label: "Last 90 days" },
+  { value: "30", label: "Last 30 days" },
+  { value: "7", label: "Last 7 days" },
+  { value: "3", label: "Last 3 days" },
+  { value: "1", label: "Last 1 day" },
+];
+
+export async function pickBackfillRange(prompts = DEFAULT_PROMPTS, {
+  io = {},
+  dryRun = false,
+  skipToday = false,
+} = {}) {
+  const message = `${dryRun ? "Preview" : "Backfill"} how much history?${skipToday ? " (skipping today)" : ""}`;
+  const choice = await prompts.select({
+    message,
+    options: BACKFILL_RANGE_OPTIONS,
+    initialValue: "all",
+    ...io,
+  });
+  if (prompts.isCancel?.(choice)) {
+    prompts.cancel?.("Backfill cancelled.", io);
+    const error = new Error("Backfill cancelled.");
+    error.code = "LOGDIG_BACKFILL_CANCELLED";
+    throw error;
+  }
+  return choice;
+}
+
 export function createPromptIO({ input, output } = {}) {
   const io = {};
   if (input) io.input = input;

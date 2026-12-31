@@ -21,43 +21,57 @@ const SECRET_PATTERNS = [
   [/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|password|secret|credential)\s*[:=]\s*["']?)[^\s"']+/gi, "$1[REDACTED]"],
 ];
 
-export function parseSessionJsonl(text, sourcePath = "<session>") {
+function createPiParser(sourcePath) {
   let header;
   const entries = [];
   let lineNumber = 0;
+
+  return {
+    push(line) {
+      if (line.trim().length === 0) return;
+      lineNumber++;
+      let record;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        throw new Error(`${sourcePath}:${lineNumber}: invalid JSON`);
+      }
+      if (header === undefined) header = record;
+      else entries.push(record);
+    },
+    finish() {
+      if (header === undefined) throw new Error(`${sourcePath}: empty session file`);
+      if (header.type !== "session" || typeof header.id !== "string") {
+        throw new Error(`${sourcePath}: missing Pi session header`);
+      }
+      return { header, entries, sourcePath };
+    },
+  };
+}
+
+export function parseSessionJsonl(text, sourcePath = "<session>") {
+  const parser = createPiParser(sourcePath);
   let start = 0;
 
   while (start <= text.length) {
     const newline = text.indexOf("\n", start);
     const end = newline === -1 ? text.length : newline;
-    if (end > start) {
-      const line = text.slice(start, end);
-      if (line.trim().length > 0) {
-        lineNumber++;
-        let record;
-        try {
-          record = JSON.parse(line);
-        } catch {
-          throw new Error(`${sourcePath}:${lineNumber}: invalid JSON`);
-        }
-        if (header === undefined) header = record;
-        else entries.push(record);
-      }
-    }
+    if (end > start) parser.push(text.slice(start, end));
     if (newline === -1) break;
     start = newline + 1;
   }
 
-  if (header === undefined) throw new Error(`${sourcePath}: empty session file`);
-  if (header.type !== "session" || typeof header.id !== "string") {
-    throw new Error(`${sourcePath}: missing Pi session header`);
-  }
-
-  return { header, entries, sourcePath };
+  return parser.finish();
 }
 
 export function sessionFromJsonl(text, sourcePath = "<session>") {
   return parseSessionJsonl(text, sourcePath);
+}
+
+export async function sessionFromLines(lines, sourcePath = "<session>") {
+  const parser = createPiParser(sourcePath);
+  for await (const line of lines) parser.push(line);
+  return parser.finish();
 }
 
 export function textContent(content) {

@@ -1,10 +1,10 @@
-import { stat } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { agySessionFromJsonl, loadAgyMetadata } from "./agy-transcript.js";
-import { claudeSessionFromJsonl, withoutSharedRecords } from "./claude-transcript.js";
-import { codexSessionFromJsonl } from "./codex-transcript.js";
-import { sessionFromJsonl } from "./transcript.js";
+import { agySessionFromJsonl, agySessionFromLines, loadAgyMetadata } from "./agy-transcript.js";
+import { claudeSessionFromJsonl, claudeSessionFromLines, withoutSharedRecords } from "./claude-transcript.js";
+import { codexSessionFromJsonl, codexSessionFromLines } from "./codex-transcript.js";
+import { sessionFromJsonl, sessionFromLines } from "./transcript.js";
 
 // A codec reads one folder of saved coding-agent sessions and returns the session
 // shape the journal pipeline uses: { header, entries, sourcePath }. Adding another
@@ -16,6 +16,7 @@ export const SESSION_CODECS = [
     label: "Pi history",
     directorySetting: "sessionDirectory",
     parse: sessionFromJsonl,
+    parseLines: sessionFromLines,
     missingWarning: (directory) => `Pi history folder not found: ${directory}. Check it with 'logdig config', or set it to off.`,
   },
   {
@@ -23,6 +24,7 @@ export const SESSION_CODECS = [
     label: "Claude Code history",
     directorySetting: "claudeSessionDirectory",
     parse: claudeSessionFromJsonl,
+    parseLines: claudeSessionFromLines,
     collapse: withoutSharedRecords,
     missingWarning: (directory) => `Claude Code history folder not found: ${directory}. Check it with 'logdig config', or set it to off.`,
   },
@@ -31,6 +33,7 @@ export const SESSION_CODECS = [
     label: "Codex history",
     directorySetting: "codexSessionDirectory",
     parse: codexSessionFromJsonl,
+    parseLines: codexSessionFromLines,
     missingWarning: (directory) => `Codex history folder not found: ${directory}. Check it with 'logdig config', or set it to off.`,
   },
   {
@@ -40,6 +43,7 @@ export const SESSION_CODECS = [
     matchFile: (filePath, fileName) => fileName === "transcript.jsonl" && !filePath.split(path.sep).includes("chunks"),
     prepareDirectory: loadAgyMetadata,
     parse: agySessionFromJsonl,
+    parseLines: agySessionFromLines,
     missingWarning: (directory) => `Agy history folder not found: ${directory}. Check it with 'logdig config', or set it to off.`,
   },
 ];
@@ -78,9 +82,40 @@ export async function codexHistoryDirectory(settings, { env = process.env, home 
   return optionalHistoryDirectory(settings.codexSessionDirectory, defaultDirectory);
 }
 
+async function t3AgyBrainDirectories(home) {
+  const root = path.join(home, ".t3", "userdata", "providers", "antigravity");
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const brains = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const brain = path.join(root, entry.name, "antigravity-acp", "brain");
+    try {
+      if ((await stat(brain)).isDirectory()) brains.push(brain);
+    } catch {
+      // Skip provider folders without an ACP brain directory.
+    }
+  }
+  return brains.sort();
+}
+
 export async function agyHistoryDirectory(settings, { env = process.env, home = homedir() } = {}) {
-  const defaultDirectory = path.join(env.AGY_DATA_DIR || path.join(home, ".gemini", "antigravity-cli"), "brain");
-  return optionalHistoryDirectory(settings.agySessionDirectory, defaultDirectory);
+  if (settings.agySessionDirectory === false) return undefined;
+  if (settings.agySessionDirectory) return settings.agySessionDirectory;
+  if (env.AGY_DATA_DIR) {
+    return optionalHistoryDirectory(undefined, path.join(env.AGY_DATA_DIR, "brain"));
+  }
+  const [cliBrain, t3Brains] = await Promise.all([
+    optionalHistoryDirectory(undefined, path.join(home, ".gemini", "antigravity-cli", "brain")),
+    t3AgyBrainDirectories(home),
+  ]);
+  const directories = [cliBrain, ...t3Brains].filter(Boolean);
+  if (directories.length === 0) return undefined;
+  return directories.length === 1 ? directories[0] : directories;
 }
 
 export async function historyDirectories(settings, options = {}) {
