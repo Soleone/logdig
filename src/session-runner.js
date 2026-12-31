@@ -130,6 +130,7 @@ export async function collectSessions({
   days,
   currentSession,
   skipToday = false,
+  onFiles,
 }) {
   const folders = { sessionDirectory, claudeSessionDirectory, codexSessionDirectory, agySessionDirectory };
   const warnings = [];
@@ -141,6 +142,8 @@ export async function collectSessions({
   const firstDate = days ? shiftDate(lastDate, 1 - days) : undefined;
   const modifiedAfter = days ? now - (days + 1 + Number(skipToday)) * 86400000 : undefined;
 
+  // The total grows while folders are still being listed.
+  const files = { checked: 0, total: 0 };
   const codecResults = await Promise.all(SESSION_CODECS.map(async (codec) => {
     const configured = folders[codec.directorySetting];
     const directories = Array.isArray(configured) ? configured : configured ? [configured] : [];
@@ -149,6 +152,7 @@ export async function collectSessions({
       const found = await findSessionFiles(directory, codec.missingWarning(directory), codec.matchFile);
       const metadata = found.files.length && codec.prepareDirectory ? await codec.prepareDirectory(directory) : undefined;
       const candidateFiles = found.files.filter((file) => file !== currentPath);
+      files.total += candidateFiles.length;
       const loaded = await mapConcurrent(candidateFiles, FILE_READ_CONCURRENCY, async (file) => {
         try {
           const fileStat = await stat(file);
@@ -157,6 +161,9 @@ export async function collectSessions({
           return { session: { ...session, agent: codec.agent } };
         } catch (error) {
           return { warning: `${path.basename(file)}: ${error.message}` };
+        } finally {
+          files.checked++;
+          onFiles?.(files);
         }
       });
       return { warnings: found.warnings, loaded };

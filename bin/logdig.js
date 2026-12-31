@@ -15,6 +15,7 @@ import { DEFAULT_PROMPTS, pickBackfillRange } from "../src/prompt-flows.js";
 import { statusPrefix, statusPrefixWidth } from "../src/cli-status.js";
 import { createBackfillProgress } from "../src/backfill-progress.js";
 import { createBackfillMap } from "../src/backfill-map.js";
+import { createScanStatus } from "../src/scan-status.js";
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 const relativeEntry = path.relative(process.cwd(), fileURLToPath(import.meta.url)).split(path.sep).join("/");
@@ -27,6 +28,17 @@ const commandName = installedPackage || path.basename(process.argv[1] || "") ===
 function requireJournalPaths(settings) {
   if (!settings.cacheDirectory || !settings.dailyDirectory) {
     throw new Error(`Run '${commandName} init' first, or set PI_JOURNAL_DIR and PI_JOURNAL_DAILY_DIR. Settings file: ${settings.filePath}`);
+  }
+}
+
+async function scanHistory(settings, { days, skipToday }, { quiet = false } = {}) {
+  const scan = createScanStatus({ enabled: !quiet });
+  try {
+    return await collectSessions({
+      ...(await historyDirectories(settings)), timeZone: settings.timeZone, days, skipToday, onFiles: scan.onFiles,
+    });
+  } finally {
+    scan.close();
   }
 }
 
@@ -231,7 +243,7 @@ async function backfill(args) {
   console.log(dryRun
     ? "Dry run: no model requests, no file changes, and no folders created."
     : `Selected, redacted history is sent to your ${backend.label} model for missing summaries; provider charges may apply.`);
-  const found = await collectSessions({ ...(await historyDirectories(settings)), timeZone: settings.timeZone, days: range.days, skipToday });
+  const found = await scanHistory(settings, { days: range.days, skipToday });
   console.log(`\nFound ${found.sessions.length} saved session${found.sessions.length === 1 ? "" : "s"}${found.firstDate ? ` to check for ${found.firstDate} through ${found.lastDate}` : skipToday ? ` to check through ${found.lastDate}` : ""}.`);
   if (found.sessions.length === 0) {
     console.log("No saved sessions found across configured agent history folders.");
@@ -329,12 +341,7 @@ async function status(args) {
   const { range, json, skipToday } = parseStatusArguments(args);
   const settings = await loadSettings();
   requireJournalPaths(settings);
-  const found = await collectSessions({
-    ...(await historyDirectories(settings)),
-    timeZone: settings.timeZone,
-    days: range.days,
-    skipToday,
-  });
+  const found = await scanHistory(settings, { days: range.days, skipToday }, { quiet: json });
   const sessionIds = new Set(found.sessions.map((session) => session.header.id));
   const previousEntries = await listJournaledSessions(settings.cacheDirectory, { sessionIds });
   const inspection = await writeSessions(
@@ -455,8 +462,8 @@ function helpText() {
     "  logdig pi-install | pi-uninstall     add or remove /journal integration",
     "  logdig --version                    show the installed version",
     "",
-    "Preview first: --dry-run shows dates, files, and cache hits. It never calls a model",
-    "or writes files. Remove --dry-run when you're ready to summarize.",
+    "Preview first: --dry-run shows which work periods still need a summary (add --verbose",
+    "for files). It never calls a model or writes files. Remove --dry-run when you're ready to summarize.",
     "--skip-today selects N complete calendar days ending yesterday, or all past work.",
     "Work periods with activity today are excluded entirely, including overnight work.",
     "",
