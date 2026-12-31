@@ -109,26 +109,37 @@ async function doctor() {
   const overrides = environmentOverrides();
   if (overrides.length) console.log(`Environment overrides: ${overrides.join(", ")}`);
 
-  for (const [label, directory, writable] of checks) {
-    if (!directory) {
+  const [checkResults, versionResult] = await Promise.all([
+    Promise.all(checks.map(async ([label, directory, writable]) => {
+      if (!directory) return { label, directory, unconfigured: true };
+      try {
+        return { label, directory, result: await checkDirectory(directory, { writable, allowMissing: writable }) };
+      } catch (error) {
+        return { label, directory, error };
+      }
+    })),
+    runCommand(settings[backend.commandSetting], backend.versionArgs)
+      .then((version) => ({ version }))
+      .catch((error) => ({ error })),
+  ]);
+
+  for (const { label, directory, unconfigured, result, error } of checkResults) {
+    if (unconfigured) {
       console.error(`${statusPrefix("error")}${formatLabel(label)}not configured. Run '${commandName} init' to choose a folder.`);
       issues++;
       continue;
     }
-    try {
-      const result = await checkDirectory(directory, { writable, allowMissing: writable });
+    if (!error) {
       console.log(`${statusPrefix("ok")}${formatLabel(label)}${directory}${result.exists ? "" : " (will be created on a real backfill)"}`);
-    } catch (error) {
-      if (historyLabels.has(label) && error.code === "ENOENT") {
-        const hint = label === "Session history"
-          ? `Start a saved Pi session, or choose its location with '${commandName} init'.`
-          : `Check the folder with '${commandName} config', or set it to off.`;
-        console.warn(`${statusPrefix("warning")}${formatLabel(label)}${directory} (not found yet). ${hint}`);
-        warnings++;
-      } else {
-        console.error(`${statusPrefix("error")}${formatLabel(label)}${directory} (${error.message}). Check folder permissions or choose another folder with '${commandName} init'.`);
-        issues++;
-      }
+    } else if (historyLabels.has(label) && error.code === "ENOENT") {
+      const hint = label === "Session history"
+        ? `Start a saved Pi session, or choose its location with '${commandName} init'.`
+        : `Check the folder with '${commandName} config', or set it to off.`;
+      console.warn(`${statusPrefix("warning")}${formatLabel(label)}${directory} (not found yet). ${hint}`);
+      warnings++;
+    } else {
+      console.error(`${statusPrefix("error")}${formatLabel(label)}${directory} (${error.message}). Check folder permissions or choose another folder with '${commandName} init'.`);
+      issues++;
     }
   }
 
@@ -141,11 +152,10 @@ async function doctor() {
       console.log(`${statusPrefix("ok")}${formatLabel(codec.label)}off`);
     }
   }
-  try {
-    const version = await runCommand(settings[backend.commandSetting], backend.versionArgs);
-    console.log(`${statusPrefix("ok")}${formatLabel(backend.label)}${version.stdout || version.stderr || "available"}`);
-  } catch (error) {
-    console.error(`${statusPrefix("error")}${formatLabel(backend.label)}${error.message}. Install ${backend.label} or set its executable in '${commandName} init' (advanced settings).`);
+  if (!versionResult.error) {
+    console.log(`${statusPrefix("ok")}${formatLabel(backend.label)}${versionResult.version.stdout || versionResult.version.stderr || "available"}`);
+  } else {
+    console.error(`${statusPrefix("error")}${formatLabel(backend.label)}${versionResult.error.message}. Install ${backend.label} or set its executable in '${commandName} init' (advanced settings).`);
     issues++;
   }
   console.log(`\nSummary backend: ${backendName}${settings.summaryBackend === "auto" ? " (auto)" : ""}`);
@@ -319,7 +329,8 @@ async function status(args) {
     days: range.days,
     skipToday,
   });
-  const previousEntries = await listJournaledSessions(settings.cacheDirectory);
+  const sessionIds = new Set(found.sessions.map((session) => session.header.id));
+  const previousEntries = await listJournaledSessions(settings.cacheDirectory, { sessionIds });
   const inspection = await writeSessions(
     { cachePolicy: summaryCachePolicy(settings) },
     found.sessions,

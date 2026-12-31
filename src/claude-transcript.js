@@ -24,26 +24,21 @@ const STOP_REASONS = new Map([
   ["tool_use", "toolUse"],
 ]);
 
-function parseRecords(text) {
-  const records = [];
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      records.push(JSON.parse(line));
-    } catch {
-      // Claude Code may still be writing the last line of an active session.
-    }
-  }
-  return records;
-}
+const READ_TOOLS = new Set(["read", "grep", "find", "ls", "web_search", "fetch_content"]);
 
 function textOf(content) {
   if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((block) => block?.type === "text" && typeof block.text === "string")
-    .map((block) => block.text)
-    .join("\n");
+  if (!Array.isArray(content) || content.length === 0) return "";
+  if (content.length === 1) {
+    const block = content[0];
+    return block?.type === "text" && typeof block.text === "string" ? block.text : "";
+  }
+  const parts = [];
+  for (let index = 0; index < content.length; index++) {
+    const block = content[index];
+    if (block?.type === "text" && typeof block.text === "string") parts.push(block.text);
+  }
+  return parts.join("\n");
 }
 
 function userText(text) {
@@ -99,6 +94,9 @@ function addUserEntries(record, entries, toolNames) {
   const prompt = [];
   message.content.forEach((block, index) => {
     if (block?.type === "tool_result") {
+      const name = toolNames.get(block.tool_use_id);
+      const isError = block.is_error === true;
+      const resultText = !isError && READ_TOOLS.has(name) ? "" : textOf(block.content);
       entries.push({
         type: "message",
         id: `${uuid}:${index}`,
@@ -106,9 +104,9 @@ function addUserEntries(record, entries, toolNames) {
         message: {
           role: "toolResult",
           toolCallId: block.tool_use_id,
-          toolName: toolNames.get(block.tool_use_id),
-          content: [{ type: "text", text: textOf(block.content) }],
-          isError: block.is_error === true,
+          toolName: name,
+          content: [{ type: "text", text: resultText }],
+          isError,
         },
       });
     } else if (block?.type === "text" || block?.type === "image") {
@@ -155,26 +153,51 @@ function addAssistantEntry(record, entries, messages, toolNames) {
 }
 
 export function claudeSessionFromJsonl(text, sourcePath = "<session>") {
-  const records = parseRecords(text);
-  const id = records.find((record) => typeof record.sessionId === "string")?.sessionId;
+  let id;
+  let cwd;
+  let timestamp;
+  const entries = [];
+  const messages = new Map();
+  const toolNames = new Map();
+  let start = 0;
+
+  while (start <= text.length) {
+    const newline = text.indexOf("\n", start);
+    const end = newline === -1 ? text.length : newline;
+    if (end > start) {
+      const line = text.slice(start, end);
+      if (line.trim().length > 0) {
+        let record;
+        try {
+          record = JSON.parse(line);
+        } catch {
+          // Claude Code may still be writing the last line of an active session.
+          record = undefined;
+        }
+        if (record) {
+          if (id === undefined && typeof record.sessionId === "string") id = record.sessionId;
+          if (cwd === undefined && typeof record.cwd === "string") cwd = record.cwd;
+          if (timestamp === undefined && typeof record.timestamp === "string") timestamp = record.timestamp;
+          // Subagent and meta records are not the user's own conversation.
+          if (!record.isSidechain && !record.isMeta && record.message) {
+            if (record.type === "user") addUserEntries(record, entries, toolNames);
+            else if (record.type === "assistant") addAssistantEntry(record, entries, messages, toolNames);
+          }
+        }
+      }
+    }
+    if (newline === -1) break;
+    start = newline + 1;
+  }
+
   if (!id) throw new Error(`${sourcePath}: missing Claude Code session id`);
 
   const header = {
     type: "session",
     id,
-    cwd: records.find((record) => typeof record.cwd === "string")?.cwd || "",
-    timestamp: records.find((record) => typeof record.timestamp === "string")?.timestamp,
+    cwd: cwd || "",
+    timestamp,
   };
-
-  const entries = [];
-  const messages = new Map();
-  const toolNames = new Map();
-  for (const record of records) {
-    // Subagent and meta records are not the user's own conversation.
-    if (record.isSidechain || record.isMeta || !record.message) continue;
-    if (record.type === "user") addUserEntries(record, entries, toolNames);
-    else if (record.type === "assistant") addAssistantEntry(record, entries, messages, toolNames);
-  }
 
   return { header, entries, sourcePath };
 }

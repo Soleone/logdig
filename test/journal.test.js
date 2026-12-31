@@ -118,6 +118,39 @@ test("large session evidence is summarized in bounded chunks before final layers
   assert.equal(parseSessionNote(await readFile(result.sessionPath, "utf8")).logUsage, note.logUsage);
 });
 
+test("timeline chunks run in parallel up to concurrency and preserve chunk order", async () => {
+  const events = ["chunk-a", "chunk-b", "chunk-c"].map((label, index) => ({
+    date: session.date,
+    time: `10:0${index}`,
+    project: session.project,
+    sessionId: session.header.id,
+    kind: "assistant outcome",
+    text: `${label} ${"evidence ".repeat(1800)}`,
+  }));
+  let active = 0;
+  let peak = 0;
+  let finalPrompt = "";
+  const modelClient = {
+    complete: async (prompt) => {
+      if (!prompt.includes("Extract a compact factual timeline")) {
+        finalPrompt = prompt;
+        return JSON.stringify(summary);
+      }
+      peak = Math.max(peak, ++active);
+      const label = prompt.match(/chunk-[a-c]/)[0];
+      await new Promise((resolve) => setTimeout(resolve, label === "chunk-a" ? 30 : 5));
+      active--;
+      return JSON.stringify({ timeline: `timeline:${label}` });
+    },
+  };
+
+  const result = await summarizeSession(modelClient, { ...session, events }, undefined, { concurrency: 2 });
+  assert.deepEqual(result, summary);
+  assert.equal(peak, 2);
+  assert.ok(finalPrompt.indexOf("timeline:chunk-a") < finalPrompt.indexOf("timeline:chunk-b"));
+  assert.ok(finalPrompt.indexOf("timeline:chunk-b") < finalPrompt.indexOf("timeline:chunk-c"));
+});
+
 test("malformed model JSON is retried once and both attempts contribute usage", async () => {
   const prompts = [];
   const usages = [];

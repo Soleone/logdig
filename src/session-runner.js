@@ -2,19 +2,48 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { appendDailyEntry, dailyEntryId, inspectDailyEntry, inspectSessionSummary, listJournaledSessions, saveSessionSummary } from "./journal.js";
 import { SESSION_CODECS } from "./session-sources.js";
-import { sessionMetrics } from "./transcript.js";
+import { localParts, localTimeFormatter, sessionMetrics } from "./transcript.js";
 import { DEFAULT_CONCURRENCY } from "./settings.js";
 import { assignLegacyBlocks, blockInRange, workBlocksForSession } from "./work-blocks.js";
 
+const DIR_SCAN_CONCURRENCY = 16;
+const FILE_READ_CONCURRENCY = 24;
+
+function createLimiter(limit) {
+  let active = 0;
+  const queue = [];
+  return (task) => new Promise((resolve, reject) => {
+    const run = async () => {
+      active++;
+      try {
+        resolve(await task());
+      } catch (error) {
+        reject(error);
+      } finally {
+        active--;
+        if (queue.length > 0) queue.shift()();
+      }
+    };
+    if (active < limit) run();
+    else queue.push(run);
+  });
+}
+
+async function mapConcurrent(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index], index);
+    }
+  }));
+  return results;
+}
+
 function localDate(timestamp, timeZone) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date(timestamp));
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return `${values.year}-${values.month}-${values.day}`;
+  return localParts(timestamp, localTimeFormatter(timeZone)).date;
 }
 
 function shiftDate(date, amount) {
@@ -46,24 +75,27 @@ async function findSessionFiles(root, missingWarning, matchFile) {
   const pending = [root];
 
   while (pending.length > 0) {
-    const directory = pending.pop();
-    let entries;
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch (error) {
-      if (error.code === "ENOENT") {
-        if (directory === root) warnings.push(missingWarning);
-        continue;
+    const batch = pending.splice(0, DIR_SCAN_CONCURRENCY);
+    const listings = await Promise.all(batch.map(async (directory) => {
+      try {
+        return { directory, entries: await readdir(directory, { withFileTypes: true }) };
+      } catch (error) {
+        if (error.code === "ENOENT") {
+          if (directory === root) warnings.push(missingWarning);
+          return { directory, entries: [] };
+        }
+        throw error;
       }
-      throw error;
-    }
+    }));
 
-    for (const entry of entries) {
-      const fullPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        if (!SKIPPED_DIRECTORIES.has(entry.name)) pending.push(fullPath);
-      } else if (entry.isFile() && entry.name.endsWith(".jsonl") && entry.name !== "session.jsonl") {
-        if (!matchFile || matchFile(fullPath, entry.name)) files.push(fullPath);
+    for (const { directory, entries } of listings) {
+      for (const entry of entries) {
+        const fullPath = path.join(directory, entry.name);
+        if (entry.isDirectory()) {
+          if (!SKIPPED_DIRECTORIES.has(entry.name)) pending.push(fullPath);
+        } else if (entry.isFile() && entry.name.endsWith(".jsonl") && entry.name !== "session.jsonl") {
+          if (!matchFile || matchFile(fullPath, entry.name)) files.push(fullPath);
+        }
       }
     }
   }
@@ -90,39 +122,63 @@ export async function collectSessions({
   const lastDate = skipToday ? shiftDate(today, -1) : today;
   const firstDate = days ? shiftDate(lastDate, 1 - days) : undefined;
   const modifiedAfter = days ? now - (days + 1 + Number(skipToday)) * 86400000 : undefined;
+
+  const codecResults = await Promise.all(SESSION_CODECS.map(async (codec) => {
+    const directory = folders[codec.directorySetting];
+    if (!directory) return { codec, warnings: [], loaded: [] };
+    const found = await findSessionFiles(directory, codec.missingWarning(directory), codec.matchFile);
+    const metadata = found.files.length && codec.prepareDirectory ? await codec.prepareDirectory(directory) : undefined;
+    const candidateFiles = found.files.filter((file) => file !== currentPath);
+    const loaded = await mapConcurrent(candidateFiles, FILE_READ_CONCURRENCY, async (file) => {
+      try {
+        if (modifiedAfter) {
+          const fileStat = await stat(file);
+          if (fileStat.mtimeMs < modifiedAfter) return undefined;
+        }
+        const session = codec.parse(await readFile(file, "utf8"), file, metadata);
+        return { session: { ...session, agent: codec.agent } };
+      } catch (error) {
+        return { warning: `${path.basename(file)}: ${error.message}` };
+      }
+    });
+    return { codec, warnings: found.warnings, loaded };
+  }));
+
+  const endTimes = new WeakMap();
+  const endTimeOf = (session) => {
+    let time = endTimes.get(session);
+    if (time === undefined) {
+      time = sessionEndTime(session);
+      endTimes.set(session, time);
+    }
+    return time;
+  };
+  const compareSessions = (left, right) => endTimeOf(left) - endTimeOf(right) || left.header.id.localeCompare(right.header.id);
+
   const sessions = [];
   const seen = new Set();
-
-  for (const codec of SESSION_CODECS) {
-    const directory = folders[codec.directorySetting];
-    if (!directory) continue;
-    const found = await findSessionFiles(directory, codec.missingWarning(directory), codec.matchFile);
-    warnings.push(...found.warnings);
-    const metadata = found.files.length && codec.prepareDirectory ? await codec.prepareDirectory(directory) : undefined;
+  for (const { codec, warnings: codecWarnings, loaded } of codecResults) {
+    warnings.push(...codecWarnings);
     const parsed = [];
-
-    for (const file of found.files) {
-      if (file === currentPath) continue;
-
-      try {
-        const fileStat = await stat(file);
-        if (modifiedAfter && fileStat.mtimeMs < modifiedAfter) continue;
-        const session = codec.parse(await readFile(file, "utf8"), file, metadata);
-        if (session.header.id === currentId || seen.has(session.header.id)) continue;
-        seen.add(session.header.id);
-        parsed.push({ ...session, agent: codec.agent });
-      } catch (error) {
-        warnings.push(`${path.basename(file)}: ${error.message}`);
+    for (const item of loaded) {
+      if (!item) continue;
+      if (item.warning) {
+        warnings.push(item.warning);
+        continue;
       }
+      const { session } = item;
+      if (session.header.id === currentId || seen.has(session.header.id)) continue;
+      seen.add(session.header.id);
+      parsed.push(session);
     }
 
     // Collapsing shared records keeps the earlier session, so order by end time first.
-    parsed.sort((left, right) => sessionEndTime(left) - sessionEndTime(right) || left.header.id.localeCompare(right.header.id));
+    parsed.sort(compareSessions);
     sessions.push(...(codec.collapse ? codec.collapse(parsed) : parsed));
   }
 
   if (currentSession && !seen.has(currentSession.header.id)) sessions.push(currentSession);
-  sessions.sort((left, right) => sessionEndTime(left) - sessionEndTime(right) || left.header.id.localeCompare(right.header.id));
+  sessions.sort(compareSessions);
   return { sessions, warnings, firstDate, lastDate, ...(skipToday ? { skipToday: true } : {}) };
 }
 
@@ -162,11 +218,15 @@ export async function writeSessions(modelClient, sessions, settings, range = {})
   const dates = new Set();
   const dailyPaths = new Set();
   const results = sessions.map(() => ({ errors: [], sessionResults: [] }));
-  const journaledEntries = range.journaledEntries || await listJournaledSessions(settings.cacheDirectory);
+  const sessionIds = new Set(sessions.map((session) => session.header.id));
+  const journaledEntries = range.journaledEntries || await listJournaledSessions(settings.cacheDirectory, { sessionIds });
+  const dailyCache = new Map();
+  const maxConcurrency = settings.concurrency ?? DEFAULT_CONCURRENCY;
+  const runModel = createLimiter(maxConcurrency);
   let dailyWrites = Promise.resolve();
   const writeDailyEntry = (entry) => {
     // Entry migration can touch multiple dates, so serialize all daily-note read/modify/writes.
-    const pending = dailyWrites.then(() => appendDailyEntry(settings.dailyDirectory, settings.dailyHeader, entry, journaledEntries, settings.dailyHeaderAnchor));
+    const pending = dailyWrites.then(() => appendDailyEntry(settings.dailyDirectory, settings.dailyHeader, entry, journaledEntries, settings.dailyHeaderAnchor, dailyCache));
     // The caller reports a failed write; it must not poison later queued writes.
     dailyWrites = pending.catch(() => {});
     return pending;
@@ -226,6 +286,8 @@ export async function writeSessions(modelClient, sessions, settings, range = {})
           ? await inspectSessionSummary(modelClient, settings.cacheDirectory, journalBlock, { force })
           : await saveSessionSummary(modelClient, settings.cacheDirectory, journalBlock, {
             force,
+            runModel,
+            concurrency: maxConcurrency,
             onGenerate: () => range.onProgress?.({ ...blockProgress, phase: "summarizing", status: "SUMMARIZING" }),
           });
         if (cached.reused) summariesReused++;
@@ -242,12 +304,12 @@ export async function writeSessions(modelClient, sessions, settings, range = {})
           cacheFingerprint: cached.cacheFingerprint,
           sessionPath: cached.sessionPath,
           sourceFingerprint: cached.sourceFingerprint,
-          metrics: sessionMetrics(block),
+          ...(range.dryRun ? {} : { metrics: sessionMetrics(block) }),
           summaryLevel: settings.dailySummary,
           summary: cached.summary?.[settings.dailySummary],
         };
         const dailyEntry = range.dryRun
-          ? await inspectDailyEntry(settings.dailyDirectory, settings.dailyHeader, entry, journaledEntries)
+          ? await inspectDailyEntry(settings.dailyDirectory, settings.dailyHeader, entry, journaledEntries, dailyCache)
           : await writeDailyEntry(entry);
         if (dailyEntry.updated) entriesUpdated++;
         else if (dailyEntry.appended) entriesAppended++;
@@ -298,7 +360,7 @@ export async function writeSessions(modelClient, sessions, settings, range = {})
   }
 
   let nextIndex = 0;
-  const concurrency = Math.min(settings.concurrency ?? DEFAULT_CONCURRENCY, sessions.length);
+  const concurrency = Math.min(maxConcurrency, sessions.length);
   await Promise.all(Array.from({ length: concurrency }, async () => {
     while (nextIndex < sessions.length) {
       const index = nextIndex++;

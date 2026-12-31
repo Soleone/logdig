@@ -22,18 +22,33 @@ const SECRET_PATTERNS = [
 ];
 
 export function parseSessionJsonl(text, sourcePath = "<session>") {
-  const lines = text.split("\n").filter((line) => line.trim().length > 0);
-  if (lines.length === 0) throw new Error(`${sourcePath}: empty session file`);
+  let header;
+  const entries = [];
+  let lineNumber = 0;
+  let start = 0;
 
-  const records = lines.map((line, index) => {
-    try {
-      return JSON.parse(line);
-    } catch {
-      throw new Error(`${sourcePath}:${index + 1}: invalid JSON`);
+  while (start <= text.length) {
+    const newline = text.indexOf("\n", start);
+    const end = newline === -1 ? text.length : newline;
+    if (end > start) {
+      const line = text.slice(start, end);
+      if (line.trim().length > 0) {
+        lineNumber++;
+        let record;
+        try {
+          record = JSON.parse(line);
+        } catch {
+          throw new Error(`${sourcePath}:${lineNumber}: invalid JSON`);
+        }
+        if (header === undefined) header = record;
+        else entries.push(record);
+      }
     }
-  });
+    if (newline === -1) break;
+    start = newline + 1;
+  }
 
-  const [header, ...entries] = records;
+  if (header === undefined) throw new Error(`${sourcePath}: empty session file`);
   if (header.type !== "session" || typeof header.id !== "string") {
     throw new Error(`${sourcePath}: missing Pi session header`);
   }
@@ -47,17 +62,25 @@ export function sessionFromJsonl(text, sourcePath = "<session>") {
 
 export function textContent(content) {
   if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
+  if (!Array.isArray(content) || content.length === 0) return "";
+  if (content.length === 1) {
+    const block = content[0];
+    return block && block.type === "text" && typeof block.text === "string" ? block.text.trim() : "";
+  }
 
-  return content
-    .filter((block) => block && block.type === "text" && typeof block.text === "string")
-    .map((block) => block.text)
-    .join("\n")
-    .trim();
+  const parts = [];
+  for (let index = 0; index < content.length; index++) {
+    const block = content[index];
+    if (block && block.type === "text" && typeof block.text === "string") parts.push(block.text);
+  }
+  return parts.join("\n").trim();
 }
 
 export function redactAndClip(value, maxLength = 1800) {
-  let text = String(value ?? "").replaceAll("\0", "");
+  let text = String(value ?? "");
+  const scanLimit = maxLength * 2 + 1024;
+  if (text.length > scanLimit) text = text.slice(0, scanLimit);
+  if (text.includes("\0")) text = text.replaceAll("\0", "");
   for (const [pattern, replacement] of SECRET_PATTERNS) text = text.replace(pattern, replacement);
   if (text.length <= maxLength) return text;
   return `${text.slice(0, maxLength)}\n[truncated]`;
@@ -115,25 +138,53 @@ export function sessionMetrics(session) {
   return metrics;
 }
 
+const FORMATTER_CACHE = new Map();
+const MINUTE_PARTS_CACHE = new WeakMap();
+const MAX_MINUTE_CACHE_ENTRIES = 4096;
+
 export function localTimeFormatter(timeZone) {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
+  let formatter = FORMATTER_CACHE.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+    FORMATTER_CACHE.set(timeZone, formatter);
+  }
+  return formatter;
 }
 
 export function localParts(timestamp, formatter) {
-  const parts = formatter.formatToParts(new Date(timestamp));
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return {
-    date: `${values.year}-${values.month}-${values.day}`,
-    time: `${values.hour}:${values.minute}`,
-  };
+  let minuteCache = MINUTE_PARTS_CACHE.get(formatter);
+  if (!minuteCache) {
+    minuteCache = new Map();
+    MINUTE_PARTS_CACHE.set(formatter, minuteCache);
+  }
+  const minuteBucket = Math.floor(timestamp / 60_000);
+  let cached = minuteCache.get(minuteBucket);
+  if (cached) return cached;
+
+  let year = "";
+  let month = "";
+  let day = "";
+  let hour = "";
+  let minute = "";
+  for (const part of formatter.formatToParts(timestamp)) {
+    if (part.type === "year") year = part.value;
+    else if (part.type === "month") month = part.value;
+    else if (part.type === "day") day = part.value;
+    else if (part.type === "hour") hour = part.value;
+    else if (part.type === "minute") minute = part.value;
+  }
+  cached = { date: `${year}-${month}-${day}`, time: `${hour}:${minute}` };
+  if (minuteCache.size >= MAX_MINUTE_CACHE_ENTRIES) minuteCache.clear();
+  minuteCache.set(minuteBucket, cached);
+  return cached;
 }
 
 function commandIsNoteworthy(command) {
@@ -155,12 +206,6 @@ function selectedToolArguments(name, args) {
   return selected
     .map(([key, value]) => `${key}=${redactAndClip(Array.isArray(value) ? value.join(", ") : value, 160)}`)
     .join(" ");
-}
-
-function noteworthyToolCall(name, args) {
-  if (READ_TOOLS.has(name)) return false;
-  if (name === "bash") return Boolean(selectedToolArguments(name, args));
-  return true;
 }
 
 function outputExcerpt(content, limit = 420) {
@@ -206,9 +251,10 @@ function eventFor(entry, formatter, toolCalls) {
     }
 
     for (const call of calls) {
-      if (!noteworthyToolCall(call.name, call.arguments)) continue;
-      toolCalls.set(call.id, { name: call.name, command: selectedToolArguments(call.name, call.arguments) });
+      if (READ_TOOLS.has(call.name)) continue;
       const details = selectedToolArguments(call.name, call.arguments);
+      if (call.name === "bash" && !details) continue;
+      toolCalls.set(call.id, { name: call.name, command: details });
       events.push({
         date,
         time,
@@ -250,6 +296,7 @@ function eventFor(entry, formatter, toolCalls) {
 }
 
 const PROJECT_NAME_CACHE = new Map();
+const GIT_PROJECT_CACHE = new Map();
 
 function cleanProjectName(name) {
   return name.replace(/^\d{4}-\d{2}-\d{2}-(?=.)/, "");
@@ -289,10 +336,23 @@ function projectNameFromCwd(cwd) {
   if (PROJECT_NAME_CACHE.has(resolved)) return PROJECT_NAME_CACHE.get(resolved);
 
   let directory = resolved;
+  const visited = [];
   while (true) {
+    if (GIT_PROJECT_CACHE.has(directory)) {
+      const cached = GIT_PROJECT_CACHE.get(directory);
+      for (const dir of visited) {
+        GIT_PROJECT_CACHE.set(dir, cached);
+        PROJECT_NAME_CACHE.set(dir, cached);
+      }
+      return cached;
+    }
+    visited.push(directory);
     const project = projectNameFromGitMarker(directory);
     if (project) {
-      PROJECT_NAME_CACHE.set(resolved, project);
+      for (const dir of visited) {
+        GIT_PROJECT_CACHE.set(dir, project);
+        PROJECT_NAME_CACHE.set(dir, project);
+      }
       return project;
     }
 

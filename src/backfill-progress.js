@@ -26,7 +26,10 @@ function fitLiveLine(line, columns) {
 export function createBackfillProgress({ total, concurrency, dryRun = false, stream = process.stdout, term = process.env.TERM, icons, noColor }) {
   const live = stream.isTTY && term !== "dumb" && !dryRun;
   const statusOptions = { isTTY: stream.isTTY, term, icons, noColor, pad: true };
-  const sessions = Array.from({ length: total }, () => ({ lines: [], complete: false, failed: false }));
+  const sessions = Array.from({ length: total }, (_, index) => ({ index, lines: [], complete: false, failed: false }));
+  const activeSessions = new Set();
+  let waitingCount = 0;
+  let waitingFailed = 0;
   let nextResult = 0;
   let completed = 0;
   let panelRows = 0;
@@ -48,34 +51,32 @@ export function createBackfillProgress({ total, concurrency, dryRun = false, str
   function renderPanel() {
     if (!live || closed) return;
     clearPanel();
-    const pending = sessions.slice(nextResult).filter((session) => session.event);
-    const waiting = pending.filter((session) => session.complete);
-    const active = pending.filter((session) => !session.complete);
-    if (active.length && !refreshTimer) {
+    const activeCount = activeSessions.size;
+    if (activeCount && !refreshTimer) {
       refreshTimer = setInterval(renderPanel, 1000);
       refreshTimer.unref();
-    } else if (!active.length && refreshTimer) {
+    } else if (!activeCount && refreshTimer) {
       clearInterval(refreshTimer);
       refreshTimer = undefined;
     }
-    if (!pending.length) return;
-    const queued = total - completed - active.length;
-    const overhead = 1 + Number(active.length > 0) + Number(waiting.length > 0);
+    if (!activeCount && !waitingCount) return;
+    const queued = total - completed - activeCount;
+    const overhead = 1 + Number(activeCount > 0) + Number(waitingCount > 0);
     const capacity = Math.max(0, Math.min(concurrency, (stream.rows || 24) - 2 - overhead));
-    const lines = [`Progress: ${completed}/${total} complete · ${active.length} active · ${queued} queued`];
-    if (active.length) {
-      const hidden = Math.max(0, active.length - capacity);
+    const lines = [`Progress: ${completed}/${total} complete · ${activeCount} active · ${queued} queued`];
+    if (activeCount) {
+      const hidden = Math.max(0, activeCount - capacity);
       lines.push(`Active sessions (stage elapsed${hidden ? `; ${hidden} not shown` : ""}):`);
+      const active = [...activeSessions].sort((left, right) => left.index - right.index);
       for (const session of active.slice(0, capacity)) {
         const seconds = Math.max(0, Math.floor((Date.now() - session.stageStartedAt) / 1000));
         const elapsed = `${String(Math.floor(seconds / 60)).padStart(2, "0")}m ${String(seconds % 60).padStart(2, "0")}s`;
         lines.push(sessionLabel(session.event, session.event.status, elapsed));
       }
     }
-    if (waiting.length) {
+    if (waitingCount) {
       const blocker = String(nextResult + 1).padStart(String(total).length, "0");
-      const failed = waiting.filter((session) => session.failed).length;
-      lines.push(`${waiting.length} finished session${waiting.length === 1 ? "" : "s"} waiting to print after #${blocker}.${failed ? ` ${failed} with errors.` : ""}`);
+      lines.push(`${waitingCount} finished session${waitingCount === 1 ? "" : "s"} waiting to print after #${blocker}.${waitingFailed ? ` ${waitingFailed} with errors.` : ""}`);
     }
     stream.write(lines.map((line) => fitLiveLine(line, stream.columns || 80)).join("\n") + "\n");
     panelRows = lines.length;
@@ -89,6 +90,7 @@ export function createBackfillProgress({ total, concurrency, dryRun = false, str
       session.stageStartedAt = Date.now();
     }
     session.event = event;
+    if (!session.complete) activeSessions.add(session);
     if (event.phase === "error") session.failed = true;
     if (["complete", "skipped", "error"].includes(event.phase)) {
       const detail = event.error || event.reason;
@@ -107,6 +109,11 @@ export function createBackfillProgress({ total, concurrency, dryRun = false, str
     if (closed) return;
     const session = sessions[index - 1];
     session.complete = true;
+    activeSessions.delete(session);
+    if (session.event) {
+      waitingCount++;
+      if (session.failed) waitingFailed++;
+    }
     completed++;
     clearPanel();
     if (!live && !dryRun && index - 1 > nextResult) {
@@ -114,7 +121,12 @@ export function createBackfillProgress({ total, concurrency, dryRun = false, str
       stream.write(`Finished ${sessionLabel(session.event, session.failed ? "FAILED" : "DONE")} (waiting to print after #${blocker}; processing continues)\n`);
     }
     while (sessions[nextResult]?.complete) {
-      const { lines } = sessions[nextResult];
+      const finished = sessions[nextResult];
+      if (finished.event) {
+        waitingCount--;
+        if (finished.failed) waitingFailed--;
+      }
+      const { lines } = finished;
       if (lines.length) stream.write(lines.join("\n") + "\n");
       lines.length = 0;
       nextResult++;

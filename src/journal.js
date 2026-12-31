@@ -7,6 +7,21 @@ const CHUNK_LIMIT = 16000;
 const SUMMARY_VERSION = "work-block-layers-v4";
 const SUMMARY_NAMES = ["Small", "Medium", "Large"];
 const JSON_RESPONSE_ATTEMPTS = 2;
+const IO_CONCURRENCY = 32;
+const DEFAULT_CHUNK_CONCURRENCY = 4;
+
+async function mapConcurrent(items, limit, worker) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await worker(items[index], index);
+    }
+  }));
+  return results;
+}
 
 class JournalResponseError extends Error {}
 
@@ -89,7 +104,7 @@ function validateLayers(value) {
   };
 }
 
-async function completeJson(modelClient, prompt, onUsage, stage, validate) {
+async function completeJson(modelClient, prompt, onUsage, stage, validate, runModel = (task) => task()) {
   let lastError;
 
   for (let attempt = 1; attempt <= JSON_RESPONSE_ATTEMPTS; attempt++) {
@@ -97,7 +112,7 @@ async function completeJson(modelClient, prompt, onUsage, stage, validate) {
       prompt,
       `Your previous reply could not be used: ${lastError.message}. Try again from the supplied evidence. Return exactly one complete JSON object matching the requested fields, with valid JSON string escaping. Do not use Markdown fences or surrounding prose. Keep it concise enough to avoid truncation.`,
     ].join("\n\n");
-    const response = await modelClient.complete(requestPrompt);
+    const response = await runModel(() => modelClient.complete(requestPrompt));
     for (const usage of response?.usages || (response?.usage ? [response.usage] : [])) onUsage?.(usage);
 
     const text = typeof response === "string" ? response : typeof response.text === "string" ? response.text : textFromResponse(response);
@@ -175,26 +190,24 @@ function validateTimeline(value) {
   return value.timeline.trim();
 }
 
-export async function summarizeSession(modelClient, session, onUsage) {
+export async function summarizeSession(modelClient, session, onUsage, { runModel, concurrency = DEFAULT_CHUNK_CONCURRENCY } = {}) {
   const lines = session.events.map(eventLine);
   const chunks = splitLines(lines);
   if (chunks.length <= 1) {
-    return completeJson(modelClient, sessionLayersPrompt(session, session.events), onUsage, "journal summary", validateLayers);
+    return completeJson(modelClient, sessionLayersPrompt(session, session.events), onUsage, "journal summary", validateLayers, runModel);
   }
 
-  const timelines = [];
-  for (const [index, chunk] of chunks.entries()) {
-    timelines.push(await completeJson(
-      modelClient,
-      timelinePrompt(session.project, chunk),
-      onUsage,
-      `timeline chunk ${index + 1}/${chunks.length}`,
-      validateTimeline,
-    ));
-  }
+  const timelines = await mapConcurrent(chunks, concurrency, (chunk, index) => completeJson(
+    modelClient,
+    timelinePrompt(session.project, chunk),
+    onUsage,
+    `timeline chunk ${index + 1}/${chunks.length}`,
+    validateTimeline,
+    runModel,
+  ));
 
   const compactEvents = timelines.map((timeline, index) => ({ chunk: index + 1, timeline }));
-  return completeJson(modelClient, sessionLayersPrompt(session, compactEvents), onUsage, "final journal summary", validateLayers);
+  return completeJson(modelClient, sessionLayersPrompt(session, compactEvents), onUsage, "final journal summary", validateLayers, runModel);
 }
 
 function frontmatterValue(value) {
@@ -252,16 +265,14 @@ function parseLayers(markdown) {
   return Object.fromEntries(Object.entries(sections).map(([key, lines]) => [key, lines.join("\n").trim()]));
 }
 
-export function parseSessionNote(markdown) {
-  const metadata = frontmatter(markdown);
+export function parseSessionNote(markdown, metadata = frontmatter(markdown)) {
+  if (!metadata.sessionId || !metadata.cacheFingerprint) return undefined;
   const summary = parseLayers(markdown);
-  if (!metadata.sessionId || !metadata.cacheFingerprint || SUMMARY_NAMES.some((name) => !summary[name.toLowerCase()])) {
-    return undefined;
-  }
+  if (SUMMARY_NAMES.some((name) => !summary[name.toLowerCase()])) return undefined;
   return { ...metadata, summary };
 }
 
-export async function listJournaledSessions(cacheDirectory) {
+export async function listJournaledSessions(cacheDirectory, { sessionIds } = {}) {
   const directory = path.join(cacheDirectory, "Entries");
   let files;
   try {
@@ -271,32 +282,42 @@ export async function listJournaledSessions(cacheDirectory) {
     throw error;
   }
 
-  const sessions = new Map();
-  for (const file of files) {
-    if (!file.isFile() || !file.name.endsWith(".md")) continue;
+  const markdownFiles = files.filter((file) => file.isFile() && file.name.endsWith(".md"));
+  const entries = await mapConcurrent(markdownFiles, IO_CONCURRENCY, async (file) => {
     const markdown = await readFile(path.join(directory, file.name), "utf8");
     const metadata = frontmatter(markdown);
-    if (typeof metadata.sessionId !== "string") continue;
-    const versions = sessions.get(metadata.sessionId) || [];
-    versions.push({
-      id: file.name.slice(0, -3),
-      date: metadata.date,
-      time: metadata.time,
-      sourceFingerprint: metadata.sourceFingerprint,
-      cacheFingerprint: metadata.cacheFingerprint,
-      project: metadata.project,
-      blockId: metadata.blockId,
-      blockStart: metadata.blockStart,
-      continuationOf: metadata.continuationOf,
-      summary: parseSessionNote(markdown)?.summary,
-    });
-    sessions.set(metadata.sessionId, versions);
+    if (typeof metadata.sessionId !== "string") return undefined;
+    if (sessionIds && !sessionIds.has(metadata.sessionId)) return undefined;
+    return {
+      sessionId: metadata.sessionId,
+      version: {
+        id: file.name.slice(0, -3),
+        date: metadata.date,
+        time: metadata.time,
+        sourceFingerprint: metadata.sourceFingerprint,
+        cacheFingerprint: metadata.cacheFingerprint,
+        project: metadata.project,
+        blockId: metadata.blockId,
+        blockStart: metadata.blockStart,
+        continuationOf: metadata.continuationOf,
+        summary: parseSessionNote(markdown, metadata)?.summary,
+      },
+    };
+  });
+
+  const sessions = new Map();
+  for (const item of entries) {
+    if (!item) continue;
+    const versions = sessions.get(item.sessionId) || [];
+    versions.push(item.version);
+    sessions.set(item.sessionId, versions);
   }
   return sessions;
 }
 
 const LEGACY_METRIC_FIELDS = "startedAt|endedAt|durationSeconds|costUsd|cacheReadTokens|inputTokens|outputTokens|cacheWriteTokens";
 const LEGACY_METRIC_LINE = new RegExp(`^(?:${LEGACY_METRIC_FIELDS}): .*\\n`, "gm");
+const HAS_LEGACY_METRIC_LINE = new RegExp(`^(?:${LEGACY_METRIC_FIELDS}): `, "m");
 
 function compactNumber(value) {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
@@ -325,8 +346,8 @@ export function formatUsage(metrics) {
   return parts.join(" ");
 }
 
-export function enrichSessionNote(markdown, sourceFingerprint, metrics) {
-  const note = parseSessionNote(markdown);
+export function enrichSessionNote(markdown, sourceFingerprint, metrics, parsedNote) {
+  const note = parsedNote || parseSessionNote(markdown);
   if (!note || note.sourceFingerprint !== sourceFingerprint) return markdown;
   const closing = markdown.match(/^---\n[\s\S]*?\n---\n/);
   let header = closing[0].slice(0, -4).replace(LEGACY_METRIC_LINE, "");
@@ -420,37 +441,61 @@ function modelLabelWithThinking(modelClient) {
   return thinkingLevel === undefined ? model : `${model}:${thinkingLevel}`;
 }
 
-export async function inspectSessionSummary(modelClient, cacheDirectory, session, { force = false } = {}) {
-  const sourceFingerprint = hashValue([session.project, session.timezone, session.context || [], session.events]);
-  // A saved summary is kept as written. Later changes to its evidence, model, thinking level, or
-  // prompt version do not rewrite it. Only a forced rewrite does, and missing summaries are created.
-  const policy = Object.entries(modelClient.cachePolicy || { model: "Pi default" }).sort(([left], [right]) => left.localeCompare(right));
-  const cacheFingerprint = hashValue([SUMMARY_VERSION, JOURNAL_SYSTEM_PROMPT, CHUNK_LIMIT, sourceFingerprint, policy]);
+async function inspectSessionSummaryWithNote(modelClient, cacheDirectory, session, { force = false } = {}) {
   const suffix = session.blockIndex > 0 ? `-${session.blockId}` : "";
   const sessionPath = path.join(cacheDirectory, "Sessions", `${safeFileName(session.header.id)}${suffix}.md`);
   const cached = await readMarkdownIfPresent(sessionPath);
   const existing = cached && parseSessionNote(cached);
   const reused = Boolean(existing) && !force;
+  if (reused) {
+    return {
+      result: {
+        sessionPath,
+        sourceFingerprint: existing.sourceFingerprint,
+        cacheFingerprint: existing.cacheFingerprint,
+        reused: true,
+        continuationOf: existing.continuationOf,
+        summary: existing.summary,
+      },
+      markdown: cached,
+      existing,
+    };
+  }
+  const sourceFingerprint = hashValue([session.project, session.timezone, session.context || [], session.events]);
+  // A saved summary is kept as written. Later changes to its evidence, model, thinking level, or
+  // prompt version do not rewrite it. Only a forced rewrite does, and missing summaries are created.
+  const policy = Object.entries(modelClient.cachePolicy || { model: "Pi default" }).sort(([left], [right]) => left.localeCompare(right));
+  const cacheFingerprint = hashValue([SUMMARY_VERSION, JOURNAL_SYSTEM_PROMPT, CHUNK_LIMIT, sourceFingerprint, policy]);
   return {
-    sessionPath,
-    sourceFingerprint: reused ? existing.sourceFingerprint : sourceFingerprint,
-    cacheFingerprint: reused ? existing.cacheFingerprint : cacheFingerprint,
-    reused,
-    continuationOf: existing?.continuationOf,
-    summary: reused ? existing.summary : undefined,
+    result: {
+      sessionPath,
+      sourceFingerprint,
+      cacheFingerprint,
+      reused: false,
+      continuationOf: existing?.continuationOf,
+      summary: undefined,
+    },
+    markdown: cached,
+    existing,
   };
 }
 
-export async function saveSessionSummary(modelClient, cacheDirectory, session, { onGenerate, force = false } = {}) {
-  const cached = await inspectSessionSummary(modelClient, cacheDirectory, session, { force });
+export async function inspectSessionSummary(modelClient, cacheDirectory, session, options = {}) {
+  return (await inspectSessionSummaryWithNote(modelClient, cacheDirectory, session, options)).result;
+}
+
+export async function saveSessionSummary(modelClient, cacheDirectory, session, { onGenerate, force = false, runModel, concurrency } = {}) {
+  const { result: cached, markdown, existing } = await inspectSessionSummaryWithNote(modelClient, cacheDirectory, session, { force });
   if (cached.reused) {
-    const markdown = await readFile(cached.sessionPath, "utf8");
     // A kept summary keeps its summary and usage. Usage is filled in only when the note has none,
     // and legacy metric fields are migrated.
-    let enriched = enrichSessionNote(markdown, cached.sourceFingerprint, sessionMetrics(session));
+    let enriched = markdown;
+    if (!existing.sessionUsage || HAS_LEGACY_METRIC_LINE.test(markdown)) {
+      const metrics = existing.sessionUsage ? {} : sessionMetrics(session);
+      enriched = enrichSessionNote(markdown, cached.sourceFingerprint, metrics, existing);
+    }
     const continuation = session.continuationOf;
-    const existingContinuation = parseSessionNote(enriched).continuationOf;
-    if (continuation !== existingContinuation) enriched = updateContinuationReference(enriched, continuation);
+    if (continuation !== cached.continuationOf) enriched = updateContinuationReference(enriched, continuation);
     if (enriched !== markdown) await writeAtomically(cached.sessionPath, enriched);
     return { ...cached, continuationOf: continuation };
   }
@@ -459,14 +504,14 @@ export async function saveSessionSummary(modelClient, cacheDirectory, session, {
   const { sessionPath, cacheFingerprint } = cached;
   const usages = [];
   const started = Date.now();
-  const summary = await summarizeSession(modelClient, session, (usage) => usages.push(usage));
+  const summary = await summarizeSession(modelClient, session, (usage) => usages.push(usage), { runModel, concurrency });
   const logMetrics = sessionMetrics({ header: {}, entries: usages.map((usage) => ({ type: "usage", usage })) });
   logMetrics.durationSeconds = Math.round((Date.now() - started) / 1000);
-  const markdown = renderSessionNote({
+  const rendered = renderSessionNote({
     ...session,
     sourceFingerprint: cached.sourceFingerprint,
   }, summary, cacheFingerprint, modelLabelWithThinking(modelClient), logMetrics);
-  await writeAtomically(sessionPath, markdown);
+  await writeAtomically(sessionPath, rendered);
   return { ...cached, summary, continuationOf: session.continuationOf, reused: false };
 }
 
@@ -517,8 +562,7 @@ function markdownLines(markdown) {
   return lines;
 }
 
-function sessionEntryBlocks(markdown, ids) {
-  const lines = markdownLines(markdown);
+function sessionEntryBlocks(markdown, ids, lines = markdownLines(markdown)) {
   const blocks = [];
   const covered = new Set();
 
@@ -705,19 +749,29 @@ function dailyEntryText(entry, heading) {
   return `${timestamp}: ${summary}`;
 }
 
-async function sessionEntryLocations(dailyDirectory, heading, entry, existing, journaledEntries) {
+async function readCachedMarkdown(filePath, cache) {
+  if (cache?.has(filePath)) return cache.get(filePath);
+  const markdown = await readMarkdownIfPresent(filePath);
+  cache?.set(filePath, markdown);
+  return markdown;
+}
+
+async function sessionEntryLocations(dailyDirectory, heading, entry, existing, existingLines, journaledEntries, dailyCache) {
   const versions = (journaledEntries.get(entry.sessionId) || []).filter((version) => !entry.blockId || version.blockId === entry.blockId);
   const snapshots = new Map(versions.map((version) => [version.id, version]));
   const ids = new Set([...snapshots.keys(), dailyEntryId(entry, heading)]);
-  const dates = new Set([entry.date, ...versions.map((version) => version.date).filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date || ""))]);
+  const dates = [...new Set([entry.date, ...versions.map((version) => version.date).filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date || ""))])];
+  const loaded = await Promise.all(dates.map(async (date) => {
+    const dailyPath = path.join(dailyDirectory, `${date}.md`);
+    if (date === entry.date) return { dailyPath, markdown: existing, lines: existingLines };
+    return { dailyPath, markdown: await readCachedMarkdown(dailyPath, dailyCache) };
+  }));
   const documents = new Map();
   const blocks = [];
 
-  for (const date of dates) {
-    const dailyPath = path.join(dailyDirectory, `${date}.md`);
-    const markdown = date === entry.date ? existing : await readMarkdownIfPresent(dailyPath);
+  for (const { dailyPath, markdown, lines } of loaded) {
     if (markdown === undefined) continue;
-    const found = sessionEntryBlocks(markdown, ids);
+    const found = sessionEntryBlocks(markdown, ids, lines);
     if (!found.length) continue;
     documents.set(dailyPath, markdown);
     for (const block of found) blocks.push({ ...block, dailyPath, snapshot: snapshots.get(block.id) });
@@ -740,16 +794,17 @@ function isUneditedEntry(block) {
   );
 }
 
-export async function inspectDailyEntry(dailyDirectory, heading, entry, journaledEntries) {
+export async function inspectDailyEntry(dailyDirectory, heading, entry, journaledEntries, dailyCache) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) throw new Error(`Invalid journal date: ${entry.date}`);
   const dailyPath = path.join(dailyDirectory, `${entry.date}.md`);
-  const existing = await readMarkdownIfPresent(dailyPath) || "";
+  const existing = await readCachedMarkdown(dailyPath, dailyCache) || "";
+  const existingLines = markdownLines(existing);
   const id = dailyEntryId(entry, heading);
   const present = existing.includes(`<!-- logdig:${id}:start -->`) ||
-    existing.split(/\r?\n/).some((line) => timestampEntry(line)?.id === id ||
-      (line.startsWith("**") && line.includes(` · [[${id}|`) && line.endsWith("]]**")));
+    existingLines.some(({ text }) => timestampEntry(text)?.id === id ||
+      (text.startsWith("**") && text.includes(` · [[${id}|`) && text.endsWith("]]**")));
   const snapshots = journaledEntries || await listJournaledSessions(path.resolve(path.dirname(entry.sessionPath), ".."));
-  const locations = await sessionEntryLocations(dailyDirectory, heading, entry, existing, snapshots);
+  const locations = await sessionEntryLocations(dailyDirectory, heading, entry, existing, existingLines, snapshots, dailyCache);
   const oldBlocks = locations.blocks.filter((block) => block.id !== id);
   const sameIdBlocks = locations.blocks.filter((block) => block.id === id);
   const missingSnapshot = entry.blockId && present && !snapshots.get(entry.sessionId)?.some((version) => version.id === id);
@@ -768,8 +823,8 @@ export async function inspectDailyEntry(dailyDirectory, heading, entry, journale
   };
 }
 
-function updateSnapshotProject(markdown, project) {
-  if (!project || frontmatter(markdown).project === project) return markdown;
+function updateSnapshotProject(markdown, project, metadata = frontmatter(markdown)) {
+  if (!project || metadata.project === project) return markdown;
   return markdown.replace(/^project: .*$/m, `project: ${frontmatterValue(project)}`);
 }
 
@@ -779,12 +834,15 @@ async function updateEntrySnapshot(entryPath, entry, createIfMissing) {
     if (createIfMissing) await writeAtomically(entryPath, await readFile(entry.sessionPath, "utf8"));
     return;
   }
-  const withProject = updateSnapshotProject(snapshot, entry.project);
-  const enriched = entry.metrics ? enrichSessionNote(withProject, entry.sourceFingerprint, entry.metrics) : withProject;
+  const metadata = frontmatter(snapshot);
+  const withProject = updateSnapshotProject(snapshot, entry.project, metadata);
+  const needsEnrich = entry.metrics && metadata.sourceFingerprint === entry.sourceFingerprint &&
+    (!metadata.sessionUsage || HAS_LEGACY_METRIC_LINE.test(withProject));
+  const enriched = needsEnrich ? enrichSessionNote(withProject, entry.sourceFingerprint, entry.metrics) : withProject;
   if (enriched !== snapshot) await writeAtomically(entryPath, enriched);
 }
 
-async function updateSessionDailyNotes(heading, entry, inspection, anchorHeading) {
+async function updateSessionDailyNotes(heading, entry, inspection, anchorHeading, dailyCache) {
   const { dailyPath, existing, sessionBlocks, sessionDocuments } = inspection;
   const customSummaries = [...new Set(sessionBlocks
     .filter((block) => !isUneditedEntry(block))
@@ -804,11 +862,15 @@ async function updateSessionDailyNotes(heading, entry, inspection, anchorHeading
     ...(customSummaries.length ? { summaryOverride: customSummaries.join("\n\n") } : {}),
   }, anchorHeading);
   await writeAtomically(dailyPath, updatedMarkdown);
-  for (const [filePath, contents] of cleanedDocuments) await writeAtomically(filePath, contents);
+  dailyCache?.set(dailyPath, updatedMarkdown);
+  for (const [filePath, contents] of cleanedDocuments) {
+    await writeAtomically(filePath, contents);
+    dailyCache?.set(filePath, contents);
+  }
 }
 
-export async function appendDailyEntry(dailyDirectory, heading, entry, journaledEntries, anchorHeading = "") {
-  const inspection = await inspectDailyEntry(dailyDirectory, heading, entry, journaledEntries);
+export async function appendDailyEntry(dailyDirectory, heading, entry, journaledEntries, anchorHeading = "", dailyCache) {
+  const inspection = await inspectDailyEntry(dailyDirectory, heading, entry, journaledEntries, dailyCache);
   const { dailyPath, appended, updated } = inspection;
   const entryPath = path.join(path.dirname(entry.sessionPath), "..", "Entries", `${dailyEntryId(entry, heading)}.md`);
   if (!appended && !updated) {
@@ -817,6 +879,6 @@ export async function appendDailyEntry(dailyDirectory, heading, entry, journaled
   }
 
   await updateEntrySnapshot(entryPath, entry, true);
-  await updateSessionDailyNotes(heading, entry, inspection, anchorHeading);
+  await updateSessionDailyNotes(heading, entry, inspection, anchorHeading, dailyCache);
   return { dailyPath, entryPath, appended, updated: updated || inspection.sessionBlocks.length > 0, legacyEntry: inspection.legacyEntry };
 }
