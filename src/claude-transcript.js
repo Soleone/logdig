@@ -156,6 +156,7 @@ function createClaudeParser(sourcePath) {
   let id;
   let cwd;
   let timestamp;
+  let entrypoint;
   const entries = [];
   const messages = new Map();
   const toolNames = new Map();
@@ -174,6 +175,7 @@ function createClaudeParser(sourcePath) {
       if (id === undefined && typeof record.sessionId === "string") id = record.sessionId;
       if (cwd === undefined && typeof record.cwd === "string") cwd = record.cwd;
       if (timestamp === undefined && typeof record.timestamp === "string") timestamp = record.timestamp;
+      if (entrypoint === undefined && typeof record.entrypoint === "string") entrypoint = record.entrypoint;
       // Subagent and meta records are not the user's own conversation.
       if (!record.isSidechain && !record.isMeta && record.message) {
         if (record.type === "user") addUserEntries(record, entries, toolNames);
@@ -182,9 +184,10 @@ function createClaudeParser(sourcePath) {
     },
     finish() {
       if (!id) throw new Error(`${sourcePath}: missing Claude Code session id`);
+      // Headless `claude -p` and Agent SDK calls are programmatic runs, not interactive sessions.
       return {
         header: { type: "session", id, cwd: cwd || "", timestamp },
-        entries,
+        entries: entrypoint === "sdk-cli" ? [] : entries,
         sourcePath,
       };
     },

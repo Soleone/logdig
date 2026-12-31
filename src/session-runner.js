@@ -1,5 +1,6 @@
 import { createReadStream } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { appendDailyEntry, dailyEntryId, inspectDailyEntry, inspectSessionSummary, listJournaledSessions, saveSessionSummary } from "./journal.js";
@@ -86,6 +87,20 @@ function sessionEndTime(session) {
 
 // Subagent transcripts are work delegated by a session, not sessions the user ran.
 const SKIPPED_DIRECTORIES = new Set(["subagent-artifacts", "subagents"]);
+
+function isInsideDirectory(candidate, root) {
+  if (!root) return false;
+  const relative = path.relative(root, candidate);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function isTemporaryDirectory(cwd) {
+  if (!cwd) return false;
+  const resolved = path.resolve(cwd);
+  const roots = [path.resolve(tmpdir())];
+  if (process.platform !== "win32") roots.push("/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp");
+  return roots.some((root) => isInsideDirectory(resolved, root));
+}
 
 async function findSessionFiles(root, missingWarning, matchFile) {
   const files = [];
@@ -199,6 +214,8 @@ export async function collectSessions({
       }
       const { session } = item;
       if (session.header.id === currentId || seen.has(session.header.id)) continue;
+      // Sessions run in system temp directories are typically test harnesses or evals, not user projects.
+      if (isTemporaryDirectory(session.header.cwd)) continue;
       seen.add(session.header.id);
       parsed.push(session);
     }

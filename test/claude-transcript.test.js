@@ -91,3 +91,18 @@ test("a resumed session keeps each shared record in the earlier session only", (
   assert.deepEqual(kept.entries.map((entry) => entry.id), ["shared"]);
   assert.deepEqual(trimmed.entries.map((entry) => entry.id), ["new"]);
 });
+
+test("headless sdk-cli Claude transcripts are skipped while interactive entrypoints are kept", () => {
+  const sdkSession = claudeSessionFromJsonl([
+    record({ type: "user", uuid: "u1", entrypoint: "sdk-cli", timestamp: "2026-09-28T09:00:00.000Z", message: { role: "user", content: "Filter reading list" } }),
+    record({ type: "assistant", uuid: "a1", timestamp: "2026-09-28T09:00:02.000Z", message: { id: "m1", role: "assistant", content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" } }),
+  ].join("\n"), "sdk.jsonl");
+  assert.deepEqual(sdkSession.entries, []);
+
+  for (const entrypoint of ["cli", "t3-code"]) {
+    const interactive = claudeSessionFromJsonl([
+      record({ type: "user", uuid: "u1", entrypoint, timestamp: "2026-09-28T09:00:00.000Z", message: { role: "user", content: "Fix bug" } }),
+    ].join("\n"), `${entrypoint}.jsonl`);
+    assert.equal(interactive.entries.length, 1);
+  }
+});

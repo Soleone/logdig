@@ -51,6 +51,25 @@ test("subagent artifact transcripts are ignored while nested saved sessions are 
   assert.deepEqual(result.warnings, []);
 });
 
+test("saved sessions running in system temp directories are ignored", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "logdig-temp-cwd-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sessionsPath = path.join(root, "sessions");
+  await mkdir(sessionsPath);
+  const now = Date.now();
+  const makeSession = (id, cwd) => [
+    { type: "session", version: 3, id, cwd, timestamp: new Date(now).toISOString() },
+    { type: "message", id: `${id}-u`, parentId: null, timestamp: now, message: { role: "user", content: "Run eval", timestamp: now } },
+  ].map((record) => JSON.stringify(record)).join("\n");
+
+  await writeFile(path.join(sessionsPath, "temp.jsonl"), makeSession("temp-eval", path.join(os.tmpdir(), "qagent-abc", "workspace")));
+  await writeFile(path.join(sessionsPath, "real.jsonl"), makeSession("real-work", "/work/demo"));
+  await writeFile(path.join(sessionsPath, "sibling.jsonl"), makeSession("sibling-name", `${path.resolve(os.tmpdir())}-project`));
+
+  const result = await collectSessions({ sessionDirectory: sessionsPath, timeZone: "UTC" });
+  assert.deepEqual(result.sessions.map((session) => session.header.id).sort(), ["real-work", "sibling-name"]);
+});
+
 for (const [now, timeZone, firstDate, lastDate] of [
   ["2026-10-01T02:00:00Z", "America/Toronto", "2026-09-23", "2026-09-29"],
   ["2026-10-01T02:00:00Z", "UTC", "2026-09-24", "2026-09-30"],
