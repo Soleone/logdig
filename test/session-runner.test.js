@@ -125,5 +125,5 @@ test("missing saved history gives a useful warning while still including the act
   const currentSession = sessionFromJsonl(sessionFile("live", Date.now()));
   const result = await collectSessions({ sessionDirectory: path.join(root, "missing"), timeZone: "UTC", currentSession });
   assert.deepEqual(result.sessions.map((session) => session.header.id), ["live"]);
-  assert.match(result.warnings[0], /history folder not found.*logdig init/);
+  assert.match(result.warnings[0], /history folder not found.*logdig config/);
 });

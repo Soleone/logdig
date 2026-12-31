@@ -124,7 +124,7 @@ function runPiPrompt(prompt, settings, spawnProcess) {
 export function createPiModelClient(settings, options = {}) {
   return {
     modelLabel: settings.model || "Pi startup default",
-    cachePolicy: summaryCachePolicy(settings),
+    cachePolicy: summaryCachePolicy({ ...settings, summaryBackend: "pi" }),
     complete: (prompt) => runPiPrompt(prompt, settings, options.spawnProcess),
   };
 }

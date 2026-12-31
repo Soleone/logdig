@@ -14,7 +14,7 @@ function runNpm(args, options) {
   return exec("npm", args, { ...options, shell: process.platform === "win32" });
 }
 
-test("npm tarball installs a working PATH command without runtime dependencies", { timeout: 60_000 }, async (t) => {
+test("npm tarball packages cleanly with only @clack/prompts as a runtime dependency", { timeout: 60_000 }, async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "logdig-package-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   // npm publish --dry-run forwards its npm_config_* options into lifecycle tests.
@@ -29,7 +29,7 @@ test("npm tarball installs a working PATH command without runtime dependencies",
   assert.equal(packed.version, manifest.version);
   assert.equal(manifest.private, undefined);
   assert.equal(manifest.license, "MIT");
-  assert.deepEqual(manifest.dependencies ?? {}, {});
+  assert.deepEqual(Object.keys(manifest.dependencies ?? {}), ["@clack/prompts"]);
   for (const filePath of ["package.json", "README.md", "QUICKSTART.md", "docs/usage.md", "LICENSE", "bin/logdig.js", ...manifest.pi.extensions]) {
     assert.ok(files.includes(filePath.replace(/^\.\//, "")), `Missing ${filePath}`);
   }
@@ -41,7 +41,7 @@ test("npm tarball installs a working PATH command without runtime dependencies",
 
   const prefix = path.join(root, "global");
   await runNpm([
-    "install", "--global", "--prefix", prefix, "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
+    "install", "--global", "--prefix", prefix, "--ignore-scripts", "--no-audit", "--no-fund",
     path.join(root, packed.filename),
   ], options);
   const binDirectory = process.platform === "win32" ? prefix : path.join(prefix, "bin");

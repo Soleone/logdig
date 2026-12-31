@@ -1,7 +1,7 @@
 {
   "name": "logdig",
   "version": "0.4.1",
-  "description": "Turn saved Pi sessions into a work journal in your Obsidian daily notes.",
+  "description": "Turn saved coding-agent sessions into a work journal in your Obsidian daily notes.",
   "license": "MIT",
   "author": "Soleone",
   "repository": {
@@ -50,5 +50,8 @@
   },
   "devDependencies": {
     "release-it": "^20.2.1"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.9.1"
   }
 }

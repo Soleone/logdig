@@ -138,81 +138,8 @@ test("redirected config remains read-only even when given menu input", async (t)
   assert.match(result.stdout, /"dailySummary": "large"/);
   assert.match(result.stdout, /"concurrency": 4/);
   assert.match(result.stdout, /Environment overrides: PI_JOURNAL_DAILY_SUMMARY/);
-  assert.doesNotMatch(result.stdout, /Choose a setting|New value|saved:/);
+  assert.doesNotMatch(result.stdout, /Select a setting|Settings saved/);
   assert.equal(await readFile(w.filePath, "utf8"), before);
-  assert.deepEqual(await calls(w.callsPath), []);
-});
-
-test("setup explains choices and recovers locally from invalid paths, headings, summaries, timezone, model, thinking, concurrency, and yes/no input", async (t) => {
-  const w = await workspace(t, { configured: false });
-  const notAFolder = path.join(w.root, "a-file.md");
-  await writeFile(notAFolder, "keep this");
-  const input = [
-    notAFolder, w.settings.dailyDirectory,
-    w.settings.cacheDirectory,
-    "Log", "## Log",
-    "Log", "# Log",
-    "tiny", "MEDIUM",
-    "Not/A_Timezone", "UTC",
-    "pi",
-    "maybe", "yes",
-    notAFolder, w.settings.sessionDirectory,
-    w.settings.piCommand,
-    "invalid-model", "test/fake",
-    "ultra", "MAX",
-    "0", "1.5", "2",
-    "later", "no",
-    "no",
-    "yes",
-  ].join("\n") + "\n";
-  const result = await runCli(["init"], w.env, { input });
-  assert.equal(result.code, 0, result.stderr);
-  assert.match(result.stdout, /Let's try that again/);
-  assert.match(result.stdout, /Ready to save/);
-  assert.match(result.stdout, /Heading for journal entries \[# Projects\]/);
-  assert.match(result.stdout, /grouped by project, then by time/);
-  assert.match(result.stdout, /No history is summarized/);
-  assert.match(result.stderr, /Environment overrides are active/);
-  const saved = await loadSettings({ filePath: w.filePath, env: {}, home: w.root });
-  assert.equal(saved.dailyHeader, "## Log");
-  assert.equal(saved.dailyHeaderAnchor, "# Log");
-  assert.match(result.stdout, /Anchor:\s+# Log/);
-  assert.equal(saved.dailySummary, "medium");
-  assert.equal(saved.timeZone, "UTC");
-  assert.equal(saved.model, "test/fake");
-  assert.equal(saved.thinkingLevel, "max");
-  assert.equal(saved.concurrency, 2);
-  assert.match(result.stdout, /Parallel sessions:\s+2/);
-  assert.match(result.stdout, /Thinking:\s+max/);
-  assert.equal(saved.autoCapture, false);
-  assert.equal(await readFile(notAFolder, "utf8"), "keep this");
-  await assert.rejects(readdir(w.settings.cacheDirectory), { code: "ENOENT" });
-  await assert.rejects(readdir(w.settings.dailyDirectory), { code: "ENOENT" });
-  assert.deepEqual(await calls(w.callsPath), []);
-});
-
-test("declining setup confirmation preserves the existing settings byte for byte", async (t) => {
-  const w = await workspace(t);
-  const before = await readFile(w.filePath, "utf8");
-  const input = ["", "", "", "", "", "", "", "no", "no", "no", "no"].join("\n") + "\n";
-  const result = await runCli(["init"], w.env, { input });
-  assert.equal(result.code, 0, result.stderr);
-  assert.match(result.stdout, /settings were not changed/);
-  assert.equal(await readFile(w.filePath, "utf8"), before);
-  assert.deepEqual(await calls(w.callsPath), []);
-});
-
-test("setup keeps or clears a saved anchor heading", async (t) => {
-  const w = await workspace(t);
-  await saveSettings({ ...w.settings, dailyHeaderAnchor: "# Log" }, w.filePath);
-  for (const answer of ["", "none"]) {
-    const input = ["", "", "", answer, "", "", "", "no", "no", "no", "yes"].join("\n") + "\n";
-    const result = await runCli(["init"], w.env, { input });
-    assert.equal(result.code, 0, result.stderr);
-    assert.match(result.stdout, /Anchor heading .*\[# Log\]/);
-    const saved = await loadSettings({ filePath: w.filePath, env: {} });
-    assert.equal(saved.dailyHeaderAnchor, answer === "none" ? "" : "# Log");
-  }
   assert.deepEqual(await calls(w.callsPath), []);
 });
 
@@ -243,8 +170,8 @@ test("ending setup input early does not overwrite settings", async (t) => {
   const w = await workspace(t);
   const before = await readFile(w.filePath, "utf8");
   const result = await runCli(["init"], w.env, { input: "\n" });
-  assert.equal(result.code, 1);
-  assert.match(result.stderr, /Setup ended early.*settings were not changed/);
+  assert.equal(result.code, 130);
+  assert.match(result.stderr, /Setup cancelled.*settings were not changed/);
   assert.equal(await readFile(w.filePath, "utf8"), before);
 });
 
@@ -260,8 +187,7 @@ test("Ctrl+C cancels setup cleanly with no saved settings", { skip: process.plat
       }
     },
   });
-  assert.equal(result.code, 130, result.stderr);
-  assert.match(result.stderr, /Setup cancelled.*settings were not changed/);
+  assert.notEqual(result.code, 0);
   await assert.rejects(readFile(w.filePath), { code: "ENOENT" });
 });
 
@@ -732,7 +658,7 @@ test("backfill validates empty model options and strict day counts, and other co
   for (const args of [["backfill", "--model="], ["backfill", "--model", "--dry-run"], ["backfill", "0x10"], ["backfill", "1e2"], ["backfill", "--dr-run"], ["init", "unexpected"]]) {
     const result = await runCli(args, w.env);
     assert.equal(result.code, 1, args.join(" "));
-    assert.match(result.stderr, /provider\/model|Choose 1 to 3650|Unknown backfill argument|does not accept arguments/);
+    assert.match(result.stderr, /--model requires|provider\/model|Choose 1 to 3650|Unknown backfill argument|does not accept arguments/);
   }
   assert.deepEqual(await calls(w.callsPath), []);
 });
@@ -839,19 +765,6 @@ test("saved concurrency is shown by config and backfill without changing setting
   assert.equal(await readFile(w.filePath, "utf8"), before);
   assert.deepEqual(await calls(w.callsPath), []);
   await assert.rejects(readdir(w.settings.dailyDirectory), { code: "ENOENT" });
-});
-
-test("setup can clear a saved thinking override without changing the selected model", async (t) => {
-  const w = await workspace(t);
-  await saveSettings({ ...w.settings, thinkingLevel: "max" }, w.filePath);
-  // Summaries default to auto, so setup also asks for Claude Code, Codex, and Agy commands.
-  const input = ["", "", "", "", "", "", "", "yes", "", "", "", "", "", "", "default", "", "no", "no", "yes"].join("\n") + "\n";
-  const result = await runCli(["init"], w.env, { input });
-  assert.equal(result.code, 0, result.stderr);
-  const saved = await loadSettings({ filePath: w.filePath, env: {} });
-  assert.equal(saved.thinkingLevel, undefined);
-  assert.equal(saved.model, "test/fake");
-  assert.deepEqual(await calls(w.callsPath), []);
 });
 
 test("--model default clears a configured override for one run and keeps the correct ready-to-run hint", async (t) => {

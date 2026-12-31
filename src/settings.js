@@ -15,6 +15,7 @@ export const BACKEND_EFFORT_LEVELS = {
 const MODEL_NAME_PATTERN = /^[A-Za-z0-9][\w.:[\]-]*$/;
 
 const OPTIONAL_SESSION_DIRS = [
+  ["sessionDirectory", "Pi"],
   ["claudeSessionDirectory", "Claude Code"],
   ["codexSessionDirectory", "Codex"],
   ["agySessionDirectory", "Agy"],
@@ -60,8 +61,7 @@ export function settingsFilePath({ platform = process.platform, env = process.en
   return path.join(env.XDG_CONFIG_HOME || path.join(home, ".config"), "logdig", "settings.json");
 }
 
-function defaults({ env = process.env, home = homedir() } = {}) {
-  const agentDirectory = env.PI_CODING_AGENT_DIR || env.PI || path.join(home, ".pi", "agent");
+function defaults() {
   return {
     version: 1,
     cacheDirectory: undefined,
@@ -70,7 +70,7 @@ function defaults({ env = process.env, home = homedir() } = {}) {
     dailyHeaderAnchor: "",
     dailySummary: "small",
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
-    sessionDirectory: path.join(expandPath(agentDirectory, home), "sessions"),
+    sessionDirectory: undefined,
     claudeSessionDirectory: undefined,
     codexSessionDirectory: undefined,
     agySessionDirectory: undefined,
@@ -114,7 +114,7 @@ export function validateSettings(settings, { requirePaths = false, home = homedi
   } catch {
     throw new Error(`Invalid timeZone: ${settings.timeZone}`);
   }
-  for (const key of ["cacheDirectory", "dailyDirectory", "sessionDirectory"]) {
+  for (const key of ["cacheDirectory", "dailyDirectory"]) {
     if (settings[key] !== undefined && (typeof settings[key] !== "string" || !settings[key].trim())) {
       throw new Error(`${key} must be a non-empty path`);
     }

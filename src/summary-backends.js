@@ -42,6 +42,7 @@ const BACKENDS = {
     modelHint: "a Codex model name such as gpt-5.4 or o3",
     suggestedModels: [
       { id: "gpt-5.4", label: "GPT-5.4" },
+      { id: "gpt-5.4-mini", label: "GPT-5.4 Mini" },
       { id: "o3", label: "o3" },
     ],
     authHint: "If it fails, run 'codex login' and retry.",
@@ -59,13 +60,13 @@ const BACKENDS = {
   },
 };
 
-const AUTO_ORDER = ["pi", "claude", "codex", "agy"];
+export const BACKEND_NAMES = ["pi", "claude", "codex", "agy"];
 
 // "auto" is a setting, not a backend. It is resolved to one of the backends above before any summary runs.
 const AUTO = {
-  label: "auto (Pi, Claude Code, Codex, or Agy)",
-  defaultModelLabel: "backend default",
-  modelHint: "provider/model for Pi, or a model name for Claude Code, Codex, or Agy",
+  label: "auto (first installed)",
+  defaultModelLabel: "provider default",
+  modelHint: "a model supported by the selected provider",
 };
 
 // Describes the chosen backend for display. Pass a resolved backend name when it is known.
@@ -74,15 +75,22 @@ export function summaryBackendFor(settings) {
   return name === "auto" ? AUTO : BACKENDS[name];
 }
 
-// Pi wins when it is installed, so existing Pi setups keep their behavior.
-// Otherwise try Claude Code, Codex, and Agy in order.
+export async function listInstalledBackends(settings = {}) {
+  return Promise.all(BACKEND_NAMES.map(async (id) => {
+    const backend = BACKENDS[id];
+    const installed = await commandAvailable(settings[backend.commandSetting] || backend.defaultCommand);
+    return { id, label: backend.label, installed };
+  }));
+}
+
+// Try installed backends in order; fall back to the first known backend when none are on PATH.
 export async function resolveSummaryBackend(settings) {
   if (settings.summaryBackend && settings.summaryBackend !== "auto") return settings.summaryBackend;
-  for (const name of AUTO_ORDER) {
+  for (const name of BACKEND_NAMES) {
     const backend = BACKENDS[name];
     if (await commandAvailable(settings[backend.commandSetting] || backend.defaultCommand)) return name;
   }
-  return "pi";
+  return BACKEND_NAMES[0];
 }
 
 export function thinkingChoicesFor(backendName) {
@@ -101,7 +109,28 @@ function parseAgyModels(output) {
   return models;
 }
 
-function queryAgyModels(command, { spawnProcess, timeoutMs = 5_000 } = {}) {
+function parsePiModels(output) {
+  const models = [];
+  let sawHeader = false;
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (!sawHeader && /^provider\s+model\b/i.test(line)) {
+      sawHeader = true;
+      continue;
+    }
+    const parts = line.split(/\s+/);
+    if (parts.length < 2) continue;
+    const [provider, model, context, , thinking] = parts;
+    if (!/^[A-Za-z0-9._-]+$/.test(provider) || !/^[A-Za-z0-9][\w.:[\]-]*$/.test(model)) continue;
+    const id = `${provider}/${model}`;
+    const details = [context && /^\d/.test(context) ? `${context} ctx` : "", thinking === "yes" ? "thinking" : ""].filter(Boolean);
+    models.push({ id, label: id, ...(details.length ? { hint: details.join(", ") } : {}) });
+  }
+  return models;
+}
+
+function queryModels(command, args, parse, { spawnProcess, timeoutMs = 5_000 } = {}) {
   return new Promise((resolve) => {
     let stdout = "";
     let settled = false;
@@ -113,7 +142,7 @@ function queryAgyModels(command, { spawnProcess, timeoutMs = 5_000 } = {}) {
     };
     let child;
     try {
-      child = spawnCommand(command, ["models"], { stdio: ["ignore", "pipe", "ignore"] }, { spawnProcess });
+      child = spawnCommand(command, args, { stdio: ["ignore", "pipe", "ignore"] }, { spawnProcess });
     } catch {
       finish([]);
       return;
@@ -124,7 +153,7 @@ function queryAgyModels(command, { spawnProcess, timeoutMs = 5_000 } = {}) {
     }, timeoutMs);
     child.stdout.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
     child.once("error", () => finish([]));
-    child.once("close", (code) => finish(code === 0 ? parseAgyModels(stdout) : []));
+    child.once("close", (code) => finish(code === 0 ? parse(stdout) : []));
   });
 }
 
@@ -133,7 +162,12 @@ export async function listBackendModels(settings, options = {}) {
   const backend = BACKENDS[backendName];
   if (!backend) return { kind: "none", models: [] };
   if (backendName === "agy") {
-    const models = await queryAgyModels(settings.agyCommand || backend.defaultCommand, options);
+    const models = await queryModels(settings.agyCommand || backend.defaultCommand, ["models"], parseAgyModels, options);
+    return { kind: "available", models };
+  }
+  if (backendName === "pi") {
+    const args = ["--list-models", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--offline"];
+    const models = await queryModels(settings.piCommand || backend.defaultCommand, args, parsePiModels, options);
     return { kind: "available", models };
   }
   if (backend.suggestedModels) return { kind: "common", models: backend.suggestedModels };

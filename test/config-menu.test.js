@@ -1,197 +1,352 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { PassThrough, Writable } from "node:stream";
+import { PassThrough } from "node:stream";
 import { editConfig } from "../src/config-menu.js";
+import { configureLogDig } from "../src/setup.js";
 import { loadSettings, saveSettings } from "../src/settings.js";
+import { listBackendModels } from "../src/summary-backends.js";
 
-async function workspace(t, { configured = true } = {}) {
+const CANCEL = Symbol("cancel");
+
+async function workspace(t, { configured = true, overrides = {} } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), "logdig-config-menu-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const filePath = path.join(root, "config", "settings.json");
   const settings = {
-    dailyDirectory: path.join(root, "daily"), cacheDirectory: path.join(root, "cache"),
-    sessionDirectory: path.join(root, "sessions"), dailyHeader: "# Projects",
-    dailyHeaderAnchor: "# Log", dailySummary: "small", timeZone: "UTC", piCommand: "pi",
-    model: "test/fake", thinkingLevel: "max", concurrency: 4, autoCapture: false, summaryBackend: "pi",
+    dailyDirectory: path.join(root, "daily"),
+    cacheDirectory: path.join(root, "cache"),
+    dailyHeader: "# Projects",
+    dailyHeaderAnchor: "# Log",
+    dailySummary: "small",
+    timeZone: "UTC",
+    piCommand: "pi",
+    model: "test/fake",
+    thinkingLevel: "max",
+    concurrency: 4,
+    autoCapture: false,
+    summaryBackend: "pi",
+    ...overrides,
   };
   if (configured) await saveSettings(settings, filePath);
   return { root, filePath, settings, env: { LOGDIG_CONFIG_PATH: filePath } };
 }
 
-async function menu(w, lines, { env = {}, onOutput, listModels } = {}) {
-  const input = new PassThrough();
-  let text = "";
-  const output = new Writable({
-    write(chunk, encoding, callback) {
-      text += chunk;
-      onOutput?.(String(chunk), input);
-      callback();
+function createFakePrompts(answers) {
+  const queue = [...answers];
+  const calls = [];
+  const logs = [];
+  const take = (kind, opts) => {
+    calls.push({ kind, ...opts });
+    if (!queue.length) return Promise.resolve(CANCEL);
+    return Promise.resolve(queue.shift());
+  };
+  return {
+    calls,
+    logs,
+    prompts: {
+      intro: (msg) => logs.push(`intro:${msg}`),
+      outro: (msg) => logs.push(`outro:${msg}`),
+      note: (msg, title) => logs.push(`note:${title}:${msg}`),
+      cancel: (msg) => logs.push(`cancel:${msg}`),
+      isCancel: (value) => value === CANCEL,
+      spinner: () => ({ start: () => {}, stop: () => {} }),
+      log: {
+        info: (msg) => logs.push(`info:${msg}`),
+        warn: (msg) => logs.push(`warn:${msg}`),
+        error: (msg) => logs.push(`error:${msg}`),
+        success: (msg) => logs.push(`success:${msg}`),
+      },
+      select: (opts) => take("select", opts),
+      autocomplete: (opts) => take("autocomplete", opts),
+      text: (opts) => take("text", opts),
+      confirm: (opts) => take("confirm", opts),
     },
-  });
-  if (lines !== null) input.end(lines.join("\n") + "\n");
-  try {
-    await editConfig("logdig", { input, output, env: { ...w.env, ...env }, ...(listModels ? { listModels } : {}) });
-    return text;
-  } finally {
-    input.destroy();
-    output.destroy();
-  }
+  };
 }
+
+const defaultBackends = async () => [
+  { id: "pi", label: "Pi", installed: true },
+  { id: "claude", label: "Claude Code", installed: true },
+  { id: "codex", label: "Codex", installed: false },
+  { id: "agy", label: "Agy", installed: true },
+];
 
 async function saved(w) {
   return loadSettings({ filePath: w.filePath, env: {} });
 }
 
-test("config lists aligned numbered settings, supports numbers above nine, saves and redisplays", async (t) => {
+test("config menu is simplified, provider-agnostic, and never asks the user to type a model", async (t) => {
   const w = await workspace(t);
-  const text = await menu(w, ["11", "2", "12", "yes", "Q"]);
-  const settings = await saved(w);
-  assert.equal(settings.concurrency, 2);
-  assert.equal(settings.autoCapture, true);
-  assert.match(text, /11\. Maximum parallel sessions\s+4/);
-  assert.match(text, /11\. Maximum parallel sessions\s+2/);
-  assert.match(text, /12\. Automatic capture\s+yes/);
-  assert.match(text, /Available values: yes, no/);
-  assert.match(text, /Maximum parallel sessions saved: 2/);
-  assert.match(text, /logdig pi-install/);
-  assert.equal(text.match(/LogDig settings/g).length, 3);
-  const rows = text.split("\n").filter((line) => /^\s+\d+\./.test(line)).slice(0, 12);
-  const valueColumns = rows.map((line) => line.length - line.match(/^\s+\d+\. (.*?\S) {2,}(\S.*)$/)[2].length);
-  assert.equal(new Set(valueColumns).size, 1);
-  assert.doesNotMatch(text, /\u001b|\uf00c/);
-  await assert.rejects(readdir(w.settings.dailyDirectory), { code: "ENOENT" });
-  await assert.rejects(readdir(w.settings.cacheDirectory), { code: "ENOENT" });
-});
-
-test("names and keys select settings; ambiguous names and invalid numbers do not change anything", async (t) => {
-  const w = await workspace(t);
-  const text = await menu(w, ["summary", "0", "20", "bogus", "ThinkingLevel", "off", "parallel", "1", "q"]);
-  assert.match(text, /Please be more specific: 2\. Summary cache folder; 5\. Daily summary length/);
-  assert.match(text, /Choose a number from 1 to 19/);
-  assert.match(text, /Available values: default, off, minimal, low, medium, high, xhigh, max/);
-  assert.equal((await saved(w)).thinkingLevel, "off");
-  assert.equal((await saved(w)).concurrency, 1);
-});
-
-test("invalid values retry only the selected field and choices are shown before prompting", async (t) => {
-  const w = await workspace(t);
-  const text = await menu(w, ["5", "tiny", "MEDIUM", "11", "0", "1.5", "3", "12", "later", "no", "q"]);
-  assert.match(text, /dailySummary must be small, medium, or large/);
-  assert.match(text, /concurrency must be a positive integer/);
-  assert.match(text, /Please enter yes or no/);
-  assert.ok(text.indexOf("Available values: small, medium, large") < text.indexOf("New value [small]"));
-  assert.equal(text.match(/LogDig settings/g).length, 4);
-  const settings = await saved(w);
-  assert.equal(settings.dailySummary, "medium");
-  assert.equal(settings.concurrency, 3);
-  assert.equal(settings.autoCapture, false);
-});
-
-test("Enter keeps values; q at either prompt and end of input do not write settings", async (t) => {
-  const w = await workspace(t);
-  const before = await readFile(w.filePath, "utf8");
-  for (const lines of [["", "q"], ["10", "", "q"], ["10", "q"], ["10"], []]) {
-    await menu(w, lines);
-    assert.equal(await readFile(w.filePath, "utf8"), before);
-  }
-});
-
-test("default and none clear optional overrides while ordinary edits preserve other settings", async (t) => {
-  const w = await workspace(t);
-  await menu(w, ["9", "DEFAULT", "10", "default", "4", "none", "3", "## Work", "q"]);
-  const settings = await saved(w);
-  assert.equal(settings.model, undefined);
-  assert.equal(settings.thinkingLevel, undefined);
-  assert.equal(settings.dailyHeaderAnchor, "");
-  assert.equal(settings.dailyHeader, "## Work");
-  assert.equal(settings.dailyDirectory, w.settings.dailyDirectory);
-  assert.equal(settings.concurrency, 4);
-  assert.equal(settings.timeZone, "UTC");
-  const raw = await readFile(w.filePath, "utf8");
-  assert.doesNotMatch(raw, /"model"|"thinkingLevel"/);
-});
-
-test("environment overrides are labeled but never copied into saved settings", async (t) => {
-  const w = await workspace(t);
-  const env = { PI_JOURNAL_THINKING: "off", PI_JOURNAL_AUTO: "1", PI_JOURNAL_DAILY_HEADER_ANCHOR: "" };
-  const text = await menu(w, ["11", "2", "10", "low", "q"], { env });
-  assert.match(text, /Thinking level\s+max/);
-  assert.match(text, /PI_JOURNAL_THINKING="off" \(saved changes will not override it\)/);
-  assert.match(text, /PI_JOURNAL_AUTO="1"/);
-  assert.match(text, /PI_JOURNAL_DAILY_HEADER_ANCHOR=""/);
-  const settings = await saved(w);
-  assert.equal(settings.thinkingLevel, "low");
-  assert.equal(settings.autoCapture, false);
-  assert.equal(settings.dailyHeaderAnchor, "# Log");
-  const effective = await loadSettings({ env: { ...w.env, ...env } });
-  assert.equal(effective.thinkingLevel, "off");
-  assert.equal(effective.autoCapture, true);
-  assert.equal(effective.dailyHeaderAnchor, "");
-});
-
-test("folders, headings, models, and timezones use existing validation without creating folders", async (t) => {
-  const w = await workspace(t);
-  const notAFolder = path.join(w.root, "file.md");
-  await writeFile(notAFolder, "keep this");
-  const directory = path.join(w.root, "new-daily");
-  const text = await menu(w, ["1", notAFolder, directory, "3", "Work", "## Work", "6", "Invalid/Zone", "UTC", "9", "invalid", "test/new", "q"]);
-  assert.match(text, /Not a folder/);
-  assert.match(text, /dailyHeader must be one Markdown heading/);
-  assert.match(text, /Invalid timeZone/);
-  assert.match(text, /model must use provider\/model format/);
-  assert.equal((await saved(w)).dailyDirectory, directory);
-  assert.equal((await saved(w)).model, "test/new");
-  assert.equal(await readFile(notAFolder, "utf8"), "keep this");
-  await assert.rejects(readdir(directory), { code: "ENOENT" });
-});
-
-test("unconfigured users are directed to init without saving defaults or environment values", async (t) => {
-  const w = await workspace(t, { configured: false });
-  const text = await menu(w, [], { env: { PI_JOURNAL_AUTO: "1" } });
-  assert.match(text, /Run 'logdig init' first/);
-  assert.match(text, /Automatic capture\s+no/);
-  await assert.rejects(readFile(w.filePath), { code: "ENOENT" });
-});
-
-test("Ctrl+C closes the menu, retains completed saves, and removes its signal listener", async (t) => {
-  const w = await workspace(t);
-  const listenerCount = process.listenerCount("SIGINT");
-  let choices = 0;
-  await assert.rejects(menu(w, null, {
-    onOutput(chunk, input) {
-      if (chunk.includes("Choose a setting")) {
-        choices++;
-        setImmediate(() => choices === 1 ? input.write("11\n") : process.emit("SIGINT"));
-      } else if (chunk.includes("New value")) setImmediate(() => input.write("2\n"));
-    },
-  }), { code: "LOGDIG_CONFIG_CANCELLED" });
-  assert.equal((await saved(w)).concurrency, 2);
-  assert.equal(process.listenerCount("SIGINT"), listenerCount);
-});
-
-test("switching backend resets incompatible overrides and lets users pick from discovered models", async (t) => {
-  const w = await workspace(t);
+  const agyModels = [
+    { id: "gemini-4-neon-medium", label: "Gemini Neon (Medium)" },
+    { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+  ];
   const listModels = async ({ summaryBackend }) => summaryBackend === "agy"
-    ? {
-        kind: "available",
-        models: [
-          { id: "gemini-4-neon-medium", label: "Gemini Neon (Medium)" },
-          { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
-        ],
-      }
+    ? { kind: "available", models: agyModels }
     : { kind: "none", models: [] };
 
-  const text = await menu(w, ["14", "agy", "9", "2", "10", "medium", "q"], { listModels });
-  assert.match(text, /Model and thinking were reset for the new backend/);
-  assert.match(text, /Current backend: Agy/);
-  assert.match(text, /Available models/);
-  assert.match(text, /2\. gemini-helium-medium\s+Gemini Helium \(Medium\)/);
-  assert.match(text, /Available values: default, off, low, medium, high, xhigh, max/);
+  const { prompts, calls } = createFakePrompts([
+    "provider",
+    "agy",
+    "gemini-helium-medium",
+    "thinking",
+    "medium",
+    "done",
+  ]);
+
+  await editConfig("logdig", {
+    env: w.env,
+    prompts,
+    listModels,
+    detectBackends: defaultBackends,
+    resolveBackend: async (s) => s.summaryBackend === "auto" ? "pi" : s.summaryBackend,
+  });
+
+  const mainMenu = calls[0];
+  assert.equal(mainMenu.kind, "select");
+  assert.ok(mainMenu.options.length <= 10, `expected simplified menu, got ${mainMenu.options.length} items`);
+  assert.ok(!mainMenu.options.some((o) => /autoCapture|piCommand|claudeCommand/i.test(String(o.value))));
+
+  const modelPrompt = calls[2];
+  assert.equal(modelPrompt.kind, "select");
+  assert.deepEqual(modelPrompt.options.map((o) => o.value), ["", "gemini-helium-medium", "gemini-4-neon-medium"].sort((a, b) => {
+    const order = ["", "gemini-4-neon-medium", "gemini-helium-medium"];
+    return order.indexOf(a) - order.indexOf(b);
+  }));
+
   const settings = await saved(w);
   assert.equal(settings.summaryBackend, "agy");
   assert.equal(settings.model, "gemini-helium-medium");
   assert.equal(settings.thinkingLevel, "medium");
+  await assert.rejects(readdir(w.settings.dailyDirectory), { code: "ENOENT" });
+  await assert.rejects(readdir(w.settings.cacheDirectory), { code: "ENOENT" });
+});
+
+test("model picker uses autocomplete for large provider model lists and clears override on default", async (t) => {
+  const w = await workspace(t);
+  const manyModels = Array.from({ length: 15 }, (_, index) => ({
+    id: `anthropic/claude-${index + 1}`,
+    label: `anthropic/claude-${index + 1}`,
+    hint: "200K ctx, thinking",
+  }));
+  const { prompts, calls } = createFakePrompts(["model", "", "done"]);
+
+  await editConfig("logdig", {
+    env: w.env,
+    prompts,
+    listModels: async () => ({ kind: "available", models: manyModels }),
+    detectBackends: defaultBackends,
+    resolveBackend: async () => "pi",
+  });
+
+  const modelPrompt = calls[1];
+  assert.equal(modelPrompt.kind, "autocomplete");
+  assert.equal(modelPrompt.options[0].value, "");
+  assert.equal((await saved(w)).model, undefined);
+});
+
+test("clearing thinking override in config keeps the selected model", async (t) => {
+  const w = await workspace(t);
+  const { prompts } = createFakePrompts(["thinking", "default", "done"]);
+  await editConfig("logdig", {
+    env: w.env,
+    prompts,
+    detectBackends: defaultBackends,
+    resolveBackend: async () => "pi",
+  });
+  const settings = await saved(w);
+  assert.equal(settings.thinkingLevel, undefined);
+  assert.equal(settings.model, "test/fake");
+});
+
+test("history sources submenu configures Pi, Claude Code, Codex, and Agy symmetrically", async (t) => {
+  const w = await workspace(t);
+  const customPi = path.join(w.root, "custom-pi");
+  const { prompts, calls } = createFakePrompts([
+    "sources",
+    "sessionDirectory", "off",
+    "claudeSessionDirectory", "off",
+    "sessionDirectory", "custom", customPi,
+    "back",
+    "done",
+  ]);
+
+  await editConfig("logdig", {
+    env: w.env,
+    prompts,
+    detectBackends: defaultBackends,
+    resolveBackend: async () => "pi",
+  });
+
+  const sourcesMenu = calls[1];
+  assert.deepEqual(
+    sourcesMenu.options.map((o) => o.value),
+    ["sessionDirectory", "claudeSessionDirectory", "codexSessionDirectory", "agySessionDirectory", "back"],
+  );
+  const settings = await saved(w);
+  assert.equal(settings.sessionDirectory, customPi);
+  assert.equal(settings.claudeSessionDirectory, false);
+});
+
+test("folders, headings, summary length, timezone, and concurrency validate and recover locally", async (t) => {
+  const w = await workspace(t);
+  const notAFolder = path.join(w.root, "file.md");
+  await writeFile(notAFolder, "keep this");
+  const newDaily = path.join(w.root, "new-daily");
+
+  const { prompts, logs } = createFakePrompts([
+    "dailyDirectory", notAFolder, newDaily,
+    "heading", "NotAHeading", "## Work", "none",
+    "dailySummary", "medium",
+    "runtime", "timeZone", "Invalid/Zone", "UTC", "concurrency", "0", "3", "back",
+    "done",
+  ]);
+
+  await editConfig("logdig", {
+    env: w.env,
+    prompts,
+    detectBackends: defaultBackends,
+    resolveBackend: async () => "pi",
+  });
+
+  assert.ok(logs.some((line) => /error:.*Not a folder/.test(line)));
+  assert.ok(logs.some((line) => /error:.*dailyHeader/.test(line)));
+  assert.ok(logs.some((line) => /error:.*Invalid timeZone/.test(line)));
+  assert.ok(logs.some((line) => /error:.*concurrency/.test(line)));
+
+  const settings = await saved(w);
+  assert.equal(settings.dailyDirectory, newDaily);
+  assert.equal(settings.dailyHeader, "## Work");
+  assert.equal(settings.dailyHeaderAnchor, "");
+  assert.equal(settings.dailySummary, "medium");
+  assert.equal(settings.concurrency, 3);
+  assert.equal(await readFile(notAFolder, "utf8"), "keep this");
+  await assert.rejects(readdir(newDaily), { code: "ENOENT" });
+});
+
+test("environment overrides are shown in menu hints and never written to saved settings", async (t) => {
+  const w = await workspace(t);
+  const env = { ...w.env, PI_JOURNAL_THINKING: "off", PI_JOURNAL_DAILY_SUMMARY: "large" };
+  const { prompts, calls, logs } = createFakePrompts(["thinking", "low", "done"]);
+
+  await editConfig("logdig", {
+    env,
+    prompts,
+    detectBackends: defaultBackends,
+    resolveBackend: async () => "pi",
+  });
+
+  assert.ok(logs.some((line) => /PI_JOURNAL_THINKING/.test(line)));
+  const thinkingOption = calls[0].options.find((o) => o.value === "thinking");
+  assert.match(thinkingOption.hint, /env: PI_JOURNAL_THINKING/);
+  assert.equal((await saved(w)).thinkingLevel, "low");
+  assert.equal((await loadSettings({ env })).thinkingLevel, "off");
+});
+
+test("unconfigured users are directed to init without writing settings", async (t) => {
+  const w = await workspace(t, { configured: false });
+  const { prompts, logs } = createFakePrompts([]);
+
+  await editConfig("logdig", { env: w.env, prompts });
+
+  assert.ok(logs.some((line) => /Run 'logdig init' first/.test(line)));
+  await assert.rejects(readFile(w.filePath), { code: "ENOENT" });
+});
+
+test("cancelling a sub-prompt returns to the menu and keeps earlier saves", async (t) => {
+  const w = await workspace(t);
+  const { prompts } = createFakePrompts(["dailySummary", "large", "heading", CANCEL, CANCEL]);
+
+  await editConfig("logdig", {
+    env: w.env,
+    prompts,
+    detectBackends: defaultBackends,
+    resolveBackend: async () => "pi",
+  });
+
+  const settings = await saved(w);
+  assert.equal(settings.dailySummary, "large");
+  assert.equal(settings.dailyHeader, "# Projects");
+});
+
+test("setup wizard is provider-agnostic, picks model from list, and respects cancel/decline", async (t) => {
+  const w = await workspace(t, { configured: false });
+  const notAFolder = path.join(w.root, "file.md");
+  await writeFile(notAFolder, "keep this");
+
+  const { prompts } = createFakePrompts([
+    notAFolder, w.settings.dailyDirectory,
+    w.settings.cacheDirectory,
+    "BadHeading", "## Journal",
+    "medium",
+    "claude",
+    "sonnet",
+    true,
+  ]);
+
+  const initial = await loadSettings({ filePath: w.filePath, env: {}, home: w.root });
+  const result = await configureLogDig(initial, "logdig", {
+    env: {},
+    prompts,
+    detectBackends: defaultBackends,
+    resolveBackend: async (s) => s.summaryBackend === "auto" ? "claude" : s.summaryBackend,
+  });
+
+  assert.ok(result?.settings);
+  const persisted = await saved(w);
+  assert.equal(persisted.dailyDirectory, w.settings.dailyDirectory);
+  assert.equal(persisted.cacheDirectory, w.settings.cacheDirectory);
+  assert.equal(persisted.dailyHeader, "## Journal");
+  assert.equal(persisted.dailySummary, "medium");
+  assert.equal(persisted.summaryBackend, "claude");
+  assert.equal(persisted.model, "sonnet");
+  assert.equal(persisted.sessionDirectory, undefined);
+
+  const before = await readFile(w.filePath, "utf8");
+  const decline = createFakePrompts([
+    w.settings.dailyDirectory,
+    w.settings.cacheDirectory,
+    "# Other",
+    "large",
+    "agy",
+    "",
+    false,
+  ]);
+  const declined = await configureLogDig(persisted, "logdig", {
+    env: {},
+    prompts: decline.prompts,
+    detectBackends: defaultBackends,
+    listModels: async () => ({ kind: "available", models: [] }),
+    resolveBackend: async (s) => s.summaryBackend,
+  });
+  assert.equal(declined, undefined);
+  assert.equal(await readFile(w.filePath, "utf8"), before);
+});
+
+test("listBackendModels parses pi --list-models table output", async () => {
+  const spawnProcess = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.kill = () => {};
+    queueMicrotask(() => {
+      child.stdout.end([
+        "provider         model                  context  max-out  thinking  images",
+        "anthropic        claude-sonnet-4-6      1M       128K     yes       yes",
+        "openai           gpt-4.1                1.0M     32.8K    no        yes",
+      ].join("\n"));
+      child.emit("close", 0);
+    });
+    return child;
+  };
+
+  const listed = await listBackendModels({ summaryBackend: "pi", piCommand: "pi" }, { spawnProcess });
+  assert.equal(listed.kind, "available");
+  assert.deepEqual(listed.models, [
+    { id: "anthropic/claude-sonnet-4-6", label: "anthropic/claude-sonnet-4-6", hint: "1M ctx, thinking" },
+    { id: "openai/gpt-4.1", label: "openai/gpt-4.1", hint: "1.0M ctx" },
+  ]);
 });

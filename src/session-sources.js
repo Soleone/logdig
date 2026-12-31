@@ -13,10 +13,10 @@ import { sessionFromJsonl } from "./transcript.js";
 export const SESSION_CODECS = [
   {
     agent: "pi",
-    label: "Session history",
+    label: "Pi history",
     directorySetting: "sessionDirectory",
     parse: sessionFromJsonl,
-    missingWarning: (directory) => `Pi history folder not found: ${directory}. Start a saved Pi session or check the history path with 'logdig init'.`,
+    missingWarning: (directory) => `Pi history folder not found: ${directory}. Check it with 'logdig config', or set it to off.`,
   },
   {
     agent: "claude-code",
@@ -56,6 +56,18 @@ async function optionalHistoryDirectory(configured, defaultDirectory) {
   }
 }
 
+function expandPath(value, home) {
+  if (value === "~") return home;
+  if (value.startsWith("~/")) return path.join(home, value.slice(2));
+  return path.resolve(value);
+}
+
+export async function piHistoryDirectory(settings, { env = process.env, home = homedir() } = {}) {
+  const agentDirectory = env.PI_CODING_AGENT_DIR || env.PI || path.join(home, ".pi", "agent");
+  const defaultDirectory = path.join(expandPath(agentDirectory, home), "sessions");
+  return optionalHistoryDirectory(settings.sessionDirectory, defaultDirectory);
+}
+
 export async function claudeHistoryDirectory(settings, { env = process.env, home = homedir() } = {}) {
   const defaultDirectory = path.join(env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"), "projects");
   return optionalHistoryDirectory(settings.claudeSessionDirectory, defaultDirectory);
@@ -72,13 +84,14 @@ export async function agyHistoryDirectory(settings, { env = process.env, home = 
 }
 
 export async function historyDirectories(settings, options = {}) {
-  const [claudeSessionDirectory, codexSessionDirectory, agySessionDirectory] = await Promise.all([
+  const [sessionDirectory, claudeSessionDirectory, codexSessionDirectory, agySessionDirectory] = await Promise.all([
+    piHistoryDirectory(settings, options),
     claudeHistoryDirectory(settings, options),
     codexHistoryDirectory(settings, options),
     agyHistoryDirectory(settings, options),
   ]);
   return {
-    sessionDirectory: settings.sessionDirectory,
+    sessionDirectory,
     claudeSessionDirectory,
     codexSessionDirectory,
     agySessionDirectory,

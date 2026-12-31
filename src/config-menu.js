@@ -1,195 +1,278 @@
-import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
-import { checkDirectory } from "./directories.js";
-import { environmentOverrideFor, loadSettings, saveSettings, validateSettings } from "./settings.js";
-import { listBackendModels, resolveSummaryBackend, summaryBackendFor, thinkingChoicesFor } from "./summary-backends.js";
-import { statusPrefix } from "./cli-status.js";
+import { environmentOverrideFor, environmentOverrides, loadSettings, saveSettings, validateSettings } from "./settings.js";
+import { SESSION_CODECS } from "./session-sources.js";
+import { BACKEND_NAMES, listBackendModels, listInstalledBackends, resolveSummaryBackend, summaryBackendFor } from "./summary-backends.js";
+import { createPromptIO, DEFAULT_PROMPTS, pickModel, pickProvider, pickThinking, promptTextField, validateFolderField } from "./prompt-flows.js";
 
-const fields = [
-  { key: "dailyDirectory", label: "Daily-notes folder", folder: "write",
-    hint: "The folder holding YYYY-MM-DD.md notes, not the vault root." },
-  { key: "cacheDirectory", label: "Summary cache folder", folder: "write",
-    hint: "Keeps all three summary lengths. Put it inside your vault to browse them in Obsidian." },
-  { key: "dailyHeader", label: "Journal heading",
-    hint: "One Markdown heading, including its # level, for example # Projects." },
-  { key: "dailyHeaderAnchor", label: "Anchor heading", empty: "none",
-    hint: "Create the journal section after this heading's full section. Type none to append at the end. Existing sections stay in place." },
-  { key: "dailySummary", label: "Daily summary length", choices: ["small", "medium", "large"],
-    hint: "Small: a few sentences. Medium: goal, progress, and next steps. Large: a short timeline." },
-  { key: "timeZone", label: "Timezone",
-    hint: "Determines journal dates and times, for example Europe/Berlin or UTC." },
-  { key: "sessionDirectory", label: "Pi session-history folder", folder: "read",
-    hint: "The folder containing saved Pi sessions. Missing folders are allowed." },
-  { key: "piCommand", label: "Pi executable",
-    hint: "A command on your PATH, such as pi, or a full executable path." },
-  { key: "model", label: "Summary model", empty: "default",
-    hint: "Pi: provider/model. Claude Code, Codex, or Agy: a model name or alias. Type default to remove the LogDig override. Changing the model can require new summaries." },
-  { key: "thinkingLevel", label: "Thinking level", empty: "default",
-    choices: ["default", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
-    hint: "More thinking may take longer and cost more. Model support varies by backend. Default removes the LogDig override." },
-  { key: "concurrency", label: "Maximum parallel sessions",
-    hint: "A positive integer. Use 1 for sequential processing or to reduce rate-limit pressure." },
-  { key: "autoCapture", label: "Automatic capture", choices: ["yes", "no"],
-    hint: "Capture on Pi shutdown. Requires the Pi extension; sends selected, redacted history to your model, may incur charges, and can delay shutdown. Redaction is not a complete secret scanner." },
-  { key: "claudeSessionDirectory", label: "Claude Code history folder", folder: "read", empty: "auto", off: "off",
-    hint: "auto reads ~/.claude/projects when it exists. Type a folder to read another one, or off to skip Claude Code sessions." },
-  { key: "summaryBackend", label: "Summary backend", choices: ["auto", "pi", "claude", "codex", "agy"],
-    hint: "auto picks the first installed backend (Pi, Claude Code, Codex, Agy). Choose one to pin it. Changing backends resets saved model and thinking overrides." },
-  { key: "claudeCommand", label: "Claude Code command",
-    hint: "A command on your PATH, such as claude, or a full executable path." },
-  { key: "codexSessionDirectory", label: "Codex history folder", folder: "read", empty: "auto", off: "off",
-    hint: "auto reads ~/.codex/sessions when it exists. Type a folder to read another one, or off to skip Codex sessions." },
-  { key: "codexCommand", label: "Codex command",
-    hint: "A command on your PATH, such as codex, or a full executable path." },
-  { key: "agySessionDirectory", label: "Agy history folder", folder: "read", empty: "auto", off: "off",
-    hint: "auto reads ~/.gemini/antigravity-cli/brain when it exists. Type a folder to read another one, or off to skip Agy sessions." },
-  { key: "agyCommand", label: "Agy command",
-    hint: "A command on your PATH, such as agy, or a full executable path." },
+const SUMMARY_LENGTH_OPTIONS = [
+  { value: "small", label: "Small", hint: "1-3 sentences" },
+  { value: "medium", label: "Medium", hint: "goal, progress, status, next" },
+  { value: "large", label: "Large", hint: "chronological timeline" },
 ];
 
-function displayValue(field, value) {
-  if (field.off && value === false) return field.off;
-  if (typeof value === "boolean") return value ? "yes" : "no";
-  return String(value || field.empty || "not configured");
+function sourceStatus(value) {
+  if (value === false) return "off";
+  return value || "auto";
 }
 
-export async function editConfig(commandName = "logdig", { input = stdin, output = stdout, env = process.env, listModels = listBackendModels } = {}) {
+function summarizeSources(settings) {
+  const off = SESSION_CODECS.filter((codec) => settings[codec.directorySetting] === false).length;
+  const custom = SESSION_CODECS.filter((codec) => typeof settings[codec.directorySetting] === "string").length;
+  if (!off && !custom) return "all auto";
+  const parts = [];
+  const autoCount = SESSION_CODECS.length - off - custom;
+  if (autoCount) parts.push(`${autoCount} auto`);
+  if (custom) parts.push(`${custom} custom`);
+  if (off) parts.push(`${off} off`);
+  return parts.join(", ");
+}
+
+function withOverride(hint, key, env) {
+  const variable = environmentOverrideFor(key, env);
+  return variable ? `${hint} (env: ${variable})` : hint;
+}
+
+export async function editConfig(commandName = "logdig", {
+  input = stdin,
+  output = stdout,
+  env = process.env,
+  prompts = DEFAULT_PROMPTS,
+  listModels = listBackendModels,
+  detectBackends = listInstalledBackends,
+  resolveBackend = resolveSummaryBackend,
+} = {}) {
+  const io = createPromptIO({ input, output });
   let settings = await loadSettings({ env, applyEnvironment: false });
-  const print = (text = "") => output.write(`${text}\n`);
-  const labelWidth = Math.max(...fields.map((field) => field.label.length));
-  const showMenu = () => {
-    print("\nLogDig settings");
-    print(`Settings: ${settings.filePath}`);
-    print("Values below are saved preferences (or defaults). Environment overrides take precedence.");
-    print();
-    fields.forEach((field, index) => {
-      const variable = environmentOverrideFor(field.key, env);
-      print(`  ${String(index + 1).padStart(2)}. ${field.label.padEnd(labelWidth)}  ${displayValue(field, settings[field.key])}`);
-      if (variable) print(`      Override: ${variable}=${JSON.stringify(env[variable])} (saved changes will not override it)`);
-    });
-    print("\nChanges save immediately. No summaries or daily notes are written here.");
-  };
-  showMenu();
+
+  prompts.intro?.("LogDig settings", io);
+  prompts.log?.info?.(`File: ${settings.filePath}`, io);
+
   if (!settings.dailyDirectory || !settings.cacheDirectory) {
-    print(`\nRun '${commandName} init' first to configure your notes and cache folders.`);
+    prompts.log?.warn?.(`Run '${commandName} init' first to configure your notes and cache folders.`, io);
+    prompts.outro?.("Nothing saved.", io);
     return;
   }
 
-  const rl = createInterface({ input, output, terminal: Boolean(output.isTTY) && env.TERM !== "dumb" });
-  const answers = rl[Symbol.asyncIterator]();
-  let interrupted = false;
-  const cancel = () => { interrupted = true; rl.close(); };
-  rl.on("SIGINT", cancel);
-  process.once("SIGINT", cancel);
-  const checkInterrupted = () => {
-    if (!interrupted) return;
-    const error = new Error("Configuration cancelled. Previously saved changes are kept.");
-    error.code = "LOGDIG_CONFIG_CANCELLED";
-    throw error;
-  };
-  const ask = async (prompt) => {
-    // Piped input can end while its lines are still queued, and newer Node versions throw when prompting a closed interface.
-    if (rl.closed) output.write(prompt);
-    else {
-      rl.setPrompt(prompt);
-      rl.prompt();
-    }
-    const answer = await answers.next();
-    checkInterrupted();
-    return answer.done ? "q" : answer.value.trim();
+  const activeOverrides = environmentOverrides(env);
+  if (activeOverrides.length) {
+    prompts.log?.warn?.(`Environment overrides active: ${activeOverrides.join(", ")} (saved changes do not replace env vars).`, io);
+  }
+
+  const save = async (candidate, successMessage) => {
+    const validated = validateSettings(candidate);
+    await saveSettings(validated, settings.filePath);
+    settings = { ...validated, filePath: settings.filePath, configured: true };
+    prompts.log?.success?.(successMessage, io);
   };
 
-  try {
-    while (true) {
-      const selection = await ask("\nChoose a setting by number or name (q to quit): ");
-      if (selection.toLowerCase() === "q") break;
-      if (!selection) continue;
-      const matches = /^\d+$/.test(selection)
-        ? fields.filter((_, index) => index + 1 === Number(selection))
-        : fields.filter((field) => `${field.label} ${field.key}`.toLowerCase().includes(selection.toLowerCase()));
-      if (matches.length !== 1) {
-        print(matches.length
-          ? `Please be more specific: ${matches.map((field) => `${fields.indexOf(field) + 1}. ${field.label}`).join("; ")}.`
-          : `Choose a number from 1 to ${fields.length}, a setting name, or q.`);
-        continue;
-      }
-      const field = matches[0];
-      print(`\n${field.label}`);
-      let modelChoices = [];
-      let fieldChoices = field.choices;
-      if (field.key === "model" || field.key === "thinkingLevel") {
-        const resolvedBackend = await resolveSummaryBackend(settings);
-        const backend = summaryBackendFor({ summaryBackend: resolvedBackend });
-        print(`Current backend: ${backend.label}${settings.summaryBackend === "auto" ? " (from auto)" : ""}`);
-        if (field.key === "model") {
-          print(`Format: ${backend.modelHint}. Type default to remove the LogDig override.`);
-          const listed = await listModels({ ...settings, summaryBackend: resolvedBackend });
-          modelChoices = listed?.models || [];
-          if (modelChoices.length) {
-            const idWidth = Math.max(...modelChoices.map((item) => item.id.length));
-            const heading = listed.kind === "available"
-              ? "Available models (pick a number, type a model name, or 'default'):"
-              : "Common models (pick a number, type any model name, or 'default'):";
-            print(heading);
-            modelChoices.forEach((item, index) => {
-              print(`  ${String(index + 1).padStart(2)}. ${item.id.padEnd(idWidth)}  ${item.label}`);
-            });
-          }
-        } else {
-          print(field.hint);
-          fieldChoices = thinkingChoicesFor(resolvedBackend);
-        }
-      } else {
-        print(field.hint);
-      }
-      if (fieldChoices) print(`Available values: ${fieldChoices.join(", ")}`);
-      print("Enter keeps the current value. q quits without changing this field.");
-      while (true) {
-        const value = await ask(`New value [${displayValue(field, settings[field.key])}]: `);
-        if (value.toLowerCase() === "q") return;
-        if (!value) {
-          print("Kept the current value.");
-          break;
-        }
-        let nextSettings;
-        let resetOverrides = false;
-        try {
-          let parsed = value;
-          if (field.key === "autoCapture") {
-            if (!/^(yes|no|y|n)$/i.test(value)) throw new Error("Please enter yes or no");
-            parsed = /^(yes|y)$/i.test(value);
-          } else if (field.key === "model" && value.toLowerCase() === "default") parsed = undefined;
-          else if (field.key === "model" && modelChoices.length && /^\d+$/.test(value)) {
-            const picked = modelChoices[Number(value) - 1];
-            if (!picked) throw new Error(`Choose a number from 1 to ${modelChoices.length}, a model name, or default`);
-            parsed = picked.id;
-          } else if (field.off && value.toLowerCase() === "off") parsed = false;
-          else if (field.off && value.toLowerCase() === "auto") parsed = undefined;
-          else if (field.key === "dailyHeaderAnchor" && value.toLowerCase() === "none") parsed = "";
-          const candidate = { ...settings, [field.key]: parsed };
-          if (field.key === "summaryBackend" && parsed.trim().toLowerCase() !== settings.summaryBackend) {
-            resetOverrides = Boolean(settings.model || settings.thinkingLevel);
-            candidate.model = undefined;
-            candidate.thinkingLevel = undefined;
-          }
-          nextSettings = validateSettings(candidate);
-          if (field.folder && nextSettings[field.key]) await checkDirectory(nextSettings[field.key], { writable: field.folder === "write", allowMissing: true });
-        } catch (error) {
-          print(`  ${error.message}. Let's try that again.`);
-          continue;
-        }
-        checkInterrupted();
-        await saveSettings(nextSettings, settings.filePath);
-        settings = nextSettings;
-        print(`\n${statusPrefix("ok", { isTTY: output.isTTY, term: env.TERM, icons: env.LOGDIG_ICONS !== "0", noColor: env.NO_COLOR !== undefined })}${field.label} saved: ${displayValue(field, settings[field.key])}`);
-        if (resetOverrides) print("Model and thinking were reset for the new backend. Choose 9 (Summary model) or 10 (Thinking level) to set overrides.");
-        if (field.key === "autoCapture" && settings.autoCapture) print(`If the Pi extension is not installed, run '${commandName} pi-install'.`);
-        break;
-      }
-      showMenu();
+  while (true) {
+    const resolvedBackend = await resolveBackend(settings);
+    const backend = summaryBackendFor({ summaryBackend: resolvedBackend });
+    const providerHint = settings.summaryBackend === "auto"
+      ? `auto (${backend.label})`
+      : backend.label;
+    const headingHint = settings.dailyHeaderAnchor
+      ? `${settings.dailyHeader} after ${settings.dailyHeaderAnchor}`
+      : settings.dailyHeader;
+
+    const choice = await prompts.select({
+      message: "Select a setting to change",
+      options: [
+        { value: "provider", label: "Summary provider", hint: withOverride(providerHint, "summaryBackend", env) },
+        { value: "model", label: "Summary model", hint: withOverride(settings.model || `${backend.label} default`, "model", env) },
+        { value: "thinking", label: "Thinking level", hint: withOverride(settings.thinkingLevel || "default", "thinkingLevel", env) },
+        { value: "sources", label: "History sources", hint: summarizeSources(settings) },
+        { value: "dailyDirectory", label: "Daily-notes folder", hint: withOverride(settings.dailyDirectory, "dailyDirectory", env) },
+        { value: "cacheDirectory", label: "Summary cache folder", hint: withOverride(settings.cacheDirectory, "cacheDirectory", env) },
+        { value: "heading", label: "Journal heading & anchor", hint: withOverride(headingHint, "dailyHeader", env) },
+        { value: "dailySummary", label: "Summary length", hint: withOverride(settings.dailySummary, "dailySummary", env) },
+        { value: "runtime", label: "Timezone, concurrency & CLIs", hint: `${settings.timeZone} · ${settings.concurrency} parallel` },
+        { value: "done", label: "Done" },
+      ],
+      ...io,
+    });
+
+    if (prompts.isCancel(choice) || choice === "done") {
+      prompts.outro?.("Settings saved.", io);
+      return;
     }
-  } finally {
-    process.removeListener("SIGINT", cancel);
-    rl.close();
+
+    if (choice === "provider") {
+      const nextProvider = await pickProvider(prompts, settings, { io, detectBackends });
+      if (prompts.isCancel(nextProvider)) continue;
+      const changed = nextProvider !== settings.summaryBackend;
+      const resetOverrides = changed && Boolean(settings.model || settings.thinkingLevel);
+      const candidate = {
+        ...settings,
+        summaryBackend: nextProvider,
+        ...(changed ? { model: undefined, thinkingLevel: undefined } : {}),
+      };
+      await save(candidate, `Summary provider: ${nextProvider}`);
+      if (resetOverrides) {
+        prompts.log?.info?.("Cleared previous model and thinking overrides for the new provider.", io);
+      }
+      const nextModel = await pickModel(prompts, settings, { io, listModels, resolveBackend });
+      if (!prompts.isCancel(nextModel)) {
+        await save({ ...settings, model: nextModel || undefined }, `Summary model: ${nextModel || "provider default"}`);
+      }
+      continue;
+    }
+
+    if (choice === "model") {
+      const nextModel = await pickModel(prompts, settings, { io, listModels, resolveBackend });
+      if (prompts.isCancel(nextModel)) continue;
+      await save({ ...settings, model: nextModel || undefined }, `Summary model: ${nextModel || `${backend.label} default`}`);
+      continue;
+    }
+
+    if (choice === "thinking") {
+      const nextThinking = await pickThinking(prompts, settings, { io, resolveBackend });
+      if (prompts.isCancel(nextThinking)) continue;
+      await save({ ...settings, thinkingLevel: nextThinking }, `Thinking level: ${nextThinking}`);
+      continue;
+    }
+
+    if (choice === "sources") {
+      while (true) {
+        const codecKey = await prompts.select({
+          message: "History sources (auto-detected by default)",
+          options: [
+            ...SESSION_CODECS.map((codec) => ({
+              value: codec.directorySetting,
+              label: codec.label,
+              hint: withOverride(sourceStatus(settings[codec.directorySetting]), codec.directorySetting, env),
+            })),
+            { value: "back", label: "Back" },
+          ],
+          ...io,
+        });
+        if (prompts.isCancel(codecKey) || codecKey === "back") break;
+        const codec = SESSION_CODECS.find((item) => item.directorySetting === codecKey);
+        const current = settings[codecKey];
+        const mode = await prompts.select({
+          message: codec.label,
+          options: [
+            { value: "auto", label: "Auto-detect", hint: "use default folder when present" },
+            { value: "custom", label: "Custom folder", hint: typeof current === "string" ? current : "enter path" },
+            { value: "off", label: "Off", hint: "skip these sessions" },
+          ],
+          initialValue: current === false ? "off" : typeof current === "string" ? "custom" : "auto",
+          ...io,
+        });
+        if (prompts.isCancel(mode)) continue;
+        if (mode === "auto") {
+          await save({ ...settings, [codecKey]: undefined }, `${codec.label}: auto`);
+        } else if (mode === "off") {
+          await save({ ...settings, [codecKey]: false }, `${codec.label}: off`);
+        } else {
+          const folder = await promptTextField(prompts, {
+            io,
+            message: `${codec.label} folder`,
+            initialValue: typeof current === "string" ? current : "",
+            validate: (value) => validateFolderField(settings, codecKey, value, { writable: false }),
+          });
+          if (!prompts.isCancel(folder)) {
+            await save({ ...settings, [codecKey]: folder }, `${codec.label}: ${folder}`);
+          }
+        }
+      }
+      continue;
+    }
+
+    if (choice === "dailyDirectory" || choice === "cacheDirectory") {
+      const label = choice === "dailyDirectory" ? "Daily-notes folder" : "Summary cache folder";
+      const folder = await promptTextField(prompts, {
+        io,
+        message: label,
+        initialValue: settings[choice],
+        validate: (value) => validateFolderField(settings, choice, value, { writable: true }),
+      });
+      if (!prompts.isCancel(folder)) await save({ ...settings, [choice]: folder }, `${label}: ${folder}`);
+      continue;
+    }
+
+    if (choice === "heading") {
+      const nextHeader = await promptTextField(prompts, {
+        io,
+        message: "Journal heading (e.g. # Projects)",
+        initialValue: settings.dailyHeader,
+        validate: (value) => validateSettings({ ...settings, dailyHeader: value }).dailyHeader,
+      });
+      if (prompts.isCancel(nextHeader)) continue;
+      const nextAnchor = await promptTextField(prompts, {
+        io,
+        message: "Anchor heading (blank or 'none' to append at end)",
+        initialValue: settings.dailyHeaderAnchor || "",
+        validate: (value) => {
+          const normalized = !value || value.toLowerCase() === "none" ? "" : value;
+          return validateSettings({ ...settings, dailyHeaderAnchor: normalized }).dailyHeaderAnchor;
+        },
+      });
+      if (prompts.isCancel(nextAnchor)) continue;
+      await save(
+        { ...settings, dailyHeader: nextHeader, dailyHeaderAnchor: nextAnchor },
+        `Heading: ${nextHeader}${nextAnchor ? ` (after ${nextAnchor})` : ""}`,
+      );
+      continue;
+    }
+
+    if (choice === "dailySummary") {
+      const nextSummary = await prompts.select({
+        message: "Daily summary length",
+        options: SUMMARY_LENGTH_OPTIONS,
+        initialValue: settings.dailySummary,
+        ...io,
+      });
+      if (!prompts.isCancel(nextSummary)) await save({ ...settings, dailySummary: nextSummary }, `Summary length: ${nextSummary}`);
+      continue;
+    }
+
+    if (choice === "runtime") {
+      while (true) {
+        const sub = await prompts.select({
+          message: "Runtime settings",
+          options: [
+            { value: "timeZone", label: "Timezone", hint: withOverride(settings.timeZone, "timeZone", env) },
+            { value: "concurrency", label: "Parallel sessions", hint: String(settings.concurrency) },
+            ...BACKEND_NAMES.map((name) => {
+              const info = summaryBackendFor({ summaryBackend: name });
+              return {
+                value: info.commandSetting,
+                label: `${info.label} executable`,
+                hint: withOverride(settings[info.commandSetting], info.commandSetting, env),
+              };
+            }),
+            { value: "back", label: "Back" },
+          ],
+          ...io,
+        });
+        if (prompts.isCancel(sub) || sub === "back") break;
+        if (sub === "timeZone") {
+          const nextTz = await promptTextField(prompts, {
+            io,
+            message: "Timezone (e.g. Europe/Berlin or UTC)",
+            initialValue: settings.timeZone,
+            validate: (value) => validateSettings({ ...settings, timeZone: value }).timeZone,
+          });
+          if (!prompts.isCancel(nextTz)) await save({ ...settings, timeZone: nextTz }, `Timezone: ${nextTz}`);
+        } else if (sub === "concurrency") {
+          const nextConcurrency = await promptTextField(prompts, {
+            io,
+            message: "Maximum parallel sessions",
+            initialValue: String(settings.concurrency),
+            validate: (value) => validateSettings({ ...settings, concurrency: value }).concurrency,
+          });
+          if (!prompts.isCancel(nextConcurrency)) await save({ ...settings, concurrency: nextConcurrency }, `Parallel sessions: ${nextConcurrency}`);
+        } else {
+          const nextCommand = await promptTextField(prompts, {
+            io,
+            message: `Executable or path for ${sub}`,
+            initialValue: settings[sub],
+            validate: (value) => validateSettings({ ...settings, [sub]: value })[sub],
+          });
+          if (!prompts.isCancel(nextCommand)) await save({ ...settings, [sub]: nextCommand }, `${sub}: ${nextCommand}`);
+        }
+      }
+    }
   }
 }

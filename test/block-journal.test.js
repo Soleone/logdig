@@ -273,7 +273,7 @@ test("model and thinking changes keep saved summaries; only a forced rewrite app
   await writeSessions(f.model, [f.session], f.settings);
   const block = workBlocksForSession(f.session, f.settings.timeZone)[0];
   const initial = await inspectSessionSummary(f.model, f.settings.cacheDirectory, block);
-  assert.deepEqual(summaryCachePolicy({}), { model: "Pi default" });
+  assert.deepEqual(summaryCachePolicy({}), { model: "provider default" });
   const withEffort = { ...f.model, cachePolicy: summaryCachePolicy({ model: "test/fake", thinkingLevel: "high" }) };
   const kept = await inspectSessionSummary(withEffort, f.settings.cacheDirectory, block);
   assert.equal(kept.reused, true);

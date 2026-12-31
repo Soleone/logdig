@@ -1,0 +1,148 @@
+import * as clack from "@clack/prompts";
+import { checkDirectory } from "./directories.js";
+import { validateSettings } from "./settings.js";
+import { listBackendModels, listInstalledBackends, resolveSummaryBackend, summaryBackendFor, thinkingChoicesFor } from "./summary-backends.js";
+
+export const DEFAULT_PROMPTS = clack;
+
+export function createPromptIO({ input, output } = {}) {
+  const io = {};
+  if (input) io.input = input;
+  if (output) io.output = output;
+  return io;
+}
+
+export async function pickProvider(prompts, settings, {
+  io = {},
+  detectBackends = listInstalledBackends,
+  message = "Summary provider",
+} = {}) {
+  const backends = await detectBackends(settings);
+  const firstInstalled = backends.find((item) => item.installed);
+  const options = [
+    {
+      value: "auto",
+      label: "Auto",
+      hint: firstInstalled ? `first installed (${firstInstalled.label})` : "first installed",
+    },
+    ...backends.map((item) => ({
+      value: item.id,
+      label: item.label,
+      hint: item.installed ? "installed" : "not found on PATH",
+    })),
+  ];
+  return prompts.select({
+    message,
+    options,
+    initialValue: settings.summaryBackend || "auto",
+    ...io,
+  });
+}
+
+export async function pickModel(prompts, settings, {
+  io = {},
+  listModels = listBackendModels,
+  resolveBackend = resolveSummaryBackend,
+  message,
+} = {}) {
+  const resolvedBackend = await resolveBackend(settings);
+  const backend = summaryBackendFor({ summaryBackend: resolvedBackend });
+  const spin = typeof prompts.spinner === "function" && (resolvedBackend === "pi" || resolvedBackend === "agy")
+    ? prompts.spinner(io)
+    : undefined;
+  spin?.start(`Loading ${backend.label} models...`);
+  let listed;
+  try {
+    listed = await listModels({ ...settings, summaryBackend: resolvedBackend });
+    spin?.stop(`${backend.label} models ready`);
+  } catch {
+    spin?.stop(`Could not query ${backend.label} models`);
+    listed = { kind: "none", models: [] };
+  }
+
+  const discovered = listed?.models || [];
+  const options = [
+    { value: "", label: `${backend.label} default`, hint: "no LogDig override" },
+    ...discovered.map((item) => ({
+      value: item.id,
+      label: item.label || item.id,
+      ...(item.hint ? { hint: item.hint } : item.label && item.label !== item.id ? { hint: item.id } : {}),
+    })),
+  ];
+
+  if (settings.model && !options.some((option) => option.value === settings.model)) {
+    options.splice(1, 0, { value: settings.model, label: settings.model, hint: "current" });
+  }
+
+  if (discovered.length === 0) {
+    prompts.log?.info?.(`No model list returned by ${backend.label}; using its default.`, io);
+  }
+
+  const promptMessage = message || `Summary model (${backend.label})`;
+  const initialValue = settings.model || "";
+  if (options.length > 10 && typeof prompts.autocomplete === "function") {
+    return prompts.autocomplete({
+      message: promptMessage,
+      options,
+      initialValue,
+      placeholder: "Type to filter models...",
+      maxItems: 12,
+      ...io,
+    });
+  }
+  return prompts.select({
+    message: promptMessage,
+    options,
+    initialValue,
+    maxItems: 12,
+    ...io,
+  });
+}
+
+export async function pickThinking(prompts, settings, {
+  io = {},
+  resolveBackend = resolveSummaryBackend,
+  message,
+} = {}) {
+  const resolvedBackend = await resolveBackend(settings);
+  const backend = summaryBackendFor({ summaryBackend: resolvedBackend });
+  const choices = thinkingChoicesFor(resolvedBackend);
+  return prompts.select({
+    message: message || `Thinking level (${backend.label})`,
+    options: choices.map((level) => ({
+      value: level,
+      label: level === "default" ? "Default" : level,
+      ...(level === "default" ? { hint: "no LogDig override" } : {}),
+    })),
+    initialValue: settings.thinkingLevel || "default",
+    ...io,
+  });
+}
+
+export async function promptTextField(prompts, {
+  io = {},
+  message,
+  initialValue = "",
+  placeholder,
+  validate,
+} = {}) {
+  while (true) {
+    const raw = await prompts.text({
+      message,
+      initialValue: String(initialValue ?? ""),
+      ...(placeholder ? { placeholder } : {}),
+      ...io,
+    });
+    if (prompts.isCancel(raw)) return raw;
+    try {
+      return await validate(raw.trim());
+    } catch (error) {
+      prompts.log?.error?.(error.message, io);
+    }
+  }
+}
+
+export function validateFolderField(settings, key, value, { writable = false } = {}) {
+  const validated = validateSettings({ ...settings, [key]: value })[key];
+  return checkDirectory(validated, { writable, allowMissing: true }).then(() => validated);
+}

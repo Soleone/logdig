@@ -29,20 +29,7 @@ function requireJournalPaths(settings) {
 }
 
 async function init() {
-  const configured = await configureLogDig(await loadSettings(), commandName);
-  if (!configured) return;
-  const { settings, installExtension } = configured;
-  if (installExtension) {
-    try {
-      await runCommand(settings.piCommand, ["install", packageRoot], { inherit: true, timeoutMs: 120_000 });
-      console.log("Pi extension installed. Restart Pi or run /reload to load /journal.");
-    } catch (error) {
-      throw new Error(`Your settings are saved, but the extension could not be installed: ${error.message}. Run '${commandName} pi-install' when Pi is available.`);
-    }
-  } else {
-    console.log(`Pi integration is optional. You can add it later with: ${commandName} pi-install`);
-    if (settings.autoCapture) console.warn(`Automatic capture needs the Pi extension installed. To enable it, run '${commandName} pi-install'.`);
-  }
+  await configureLogDig(await loadSettings(), commandName);
 }
 
 function runCommand(command, args, { cwd = process.cwd(), inherit = false, timeoutMs = 10_000 } = {}) {
@@ -88,20 +75,18 @@ async function doctor() {
   const backendName = await resolveSummaryBackend(settings);
   const backend = summaryBackendFor({ summaryBackend: backendName });
   const directories = await historyDirectories(settings);
-  const optionalSources = SESSION_CODECS.filter((codec) => codec.directorySetting !== "sessionDirectory");
   const historyLabels = new Set(SESSION_CODECS.map((codec) => codec.label));
   let issues = 0;
   let warnings = 0;
   const checks = [
-    ["Session history", settings.sessionDirectory, false],
-    ...optionalSources
+    ...SESSION_CODECS
       .filter((codec) => directories[codec.directorySetting])
       .map((codec) => [codec.label, directories[codec.directorySetting], false]),
     ["Summary cache", settings.cacheDirectory, true],
     ["Daily notes", settings.dailyDirectory, true],
   ];
   const statusWidth = statusPrefixWidth();
-  const labelWidth = Math.max(...checks.map(([label]) => label.length), ...optionalSources.map((codec) => codec.label.length), backend.label.length);
+  const labelWidth = Math.max(...checks.map(([label]) => label.length), ...SESSION_CODECS.map((codec) => codec.label.length), backend.label.length);
   const valueColumn = statusWidth + labelWidth + 2;
   const formatLabel = (label, prefixWidth = statusWidth) => `${label}:${" ".repeat(valueColumn - prefixWidth - label.length - 1)}`;
 
@@ -132,10 +117,7 @@ async function doctor() {
     if (!error) {
       console.log(`${statusPrefix("ok")}${formatLabel(label)}${directory}${result.exists ? "" : " (will be created on a real backfill)"}`);
     } else if (historyLabels.has(label) && error.code === "ENOENT") {
-      const hint = label === "Session history"
-        ? `Start a saved Pi session, or choose its location with '${commandName} init'.`
-        : `Check the folder with '${commandName} config', or set it to off.`;
-      console.warn(`${statusPrefix("warning")}${formatLabel(label)}${directory} (not found yet). ${hint}`);
+      console.warn(`${statusPrefix("warning")}${formatLabel(label)}${directory} (not found yet). Check the folder with '${commandName} config', or set it to off.`);
       warnings++;
     } else {
       console.error(`${statusPrefix("error")}${formatLabel(label)}${directory} (${error.message}). Check folder permissions or choose another folder with '${commandName} init'.`);
@@ -143,7 +125,7 @@ async function doctor() {
     }
   }
 
-  for (const codec of optionalSources) {
+  for (const codec of SESSION_CODECS) {
     const resolved = directories[codec.directorySetting];
     const configured = settings[codec.directorySetting];
     if (!resolved && configured !== false) {
@@ -155,7 +137,7 @@ async function doctor() {
   if (!versionResult.error) {
     console.log(`${statusPrefix("ok")}${formatLabel(backend.label)}${versionResult.version.stdout || versionResult.version.stderr || "available"}`);
   } else {
-    console.error(`${statusPrefix("error")}${formatLabel(backend.label)}${versionResult.error.message}. Install ${backend.label} or set its executable in '${commandName} init' (advanced settings).`);
+    console.error(`${statusPrefix("error")}${formatLabel(backend.label)}${versionResult.error.message}. Install ${backend.label} or choose another provider in '${commandName} config'.`);
     issues++;
   }
   console.log(`\nSummary backend: ${backendName}${settings.summaryBackend === "auto" ? " (auto)" : ""}`);
@@ -240,8 +222,8 @@ async function backfill(args) {
   const found = await collectSessions({ ...(await historyDirectories(settings)), timeZone: settings.timeZone, days: range.days, skipToday });
   console.log(`\nFound ${found.sessions.length} saved session${found.sessions.length === 1 ? "" : "s"}${found.firstDate ? ` to check for ${found.firstDate} through ${found.lastDate}` : skipToday ? ` to check through ${found.lastDate}` : ""}.`);
   if (found.sessions.length === 0) {
-    console.log(`No saved sessions found. History folder: ${settings.sessionDirectory}`);
-    console.log(`If you have saved history elsewhere, choose it in '${commandName} init' (advanced settings). Otherwise, start a Pi, Claude Code, Codex, or Agy session first.`);
+    console.log("No saved sessions found across configured agent history folders.");
+    console.log(`Check your history sources in '${commandName} config', or start a Pi, Claude Code, Codex, or Agy session first.`);
     if (found.warnings.length) {
       console.warn(found.warnings.join("\n"));
       process.exitCode = 1;
@@ -434,7 +416,7 @@ function helpText() {
     "Commands (install with 'npm install -g logdig', or use 'npm link' in a checkout):",
     "  logdig init                         guided setup; nothing is summarized",
     "  logdig doctor                       check paths and summary backend without a model request",
-    "  logdig config                       edit numbered settings; q quits (redirected: read-only)",
+    "  logdig config                       interactive settings menu (redirected: prints JSON)",
     "  logdig backfill [N|all] [--dry-run] [--skip-today] [--force]",
     "                                      saves missing summaries; existing ones are kept",
     "                                      --force rewrites saved summaries for the selected days",

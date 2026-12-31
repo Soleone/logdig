@@ -63,22 +63,28 @@ test("the Claude Code folder is saved, expanded, and can be set from the environ
   assert.deepEqual(environmentOverrides({ PI_JOURNAL_CLAUDE_SESSION_DIR: "/x" }), ["PI_JOURNAL_CLAUDE_SESSION_DIR"]);
 });
 
-test("typing off in the config menu turns Claude Code history off, and auto restores the default", async (t) => {
+test("config menu turns Claude Code history off and restores auto", async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "logdig-claude-config-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const filePath = path.join(root, "settings.json");
   const required = { cacheDirectory: path.join(root, "cache"), dailyDirectory: path.join(root, "daily"), timeZone: "UTC" };
   await saveSettings({ ...required, claudeSessionDirectory: path.join(root, "claude") }, filePath);
 
-  const input = new PassThrough();
-  const output = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
-  input.end(["claudeSessionDirectory", "off", "q"].join("\n") + "\n");
-  await editConfig("logdig", { input, output, env: { LOGDIG_CONFIG_PATH: filePath } });
+  const makePrompts = (answers) => {
+    const queue = [...answers];
+    const next = async () => queue.shift();
+    return { select: next, text: next, confirm: next, isCancel: () => false, log: {} };
+  };
 
+  await editConfig("logdig", {
+    env: { LOGDIG_CONFIG_PATH: filePath },
+    prompts: makePrompts(["sources", "claudeSessionDirectory", "off", "back", "done"]),
+  });
   assert.equal((await loadSettings({ filePath, env: {} })).claudeSessionDirectory, false);
 
-  const restore = new PassThrough();
-  restore.end(["claudeSessionDirectory", "auto", "q"].join("\n") + "\n");
-  await editConfig("logdig", { input: restore, output, env: { LOGDIG_CONFIG_PATH: filePath } });
+  await editConfig("logdig", {
+    env: { LOGDIG_CONFIG_PATH: filePath },
+    prompts: makePrompts(["sources", "claudeSessionDirectory", "auto", "back", "done"]),
+  });
   assert.equal((await loadSettings({ filePath, env: {} })).claudeSessionDirectory, undefined);
 });
