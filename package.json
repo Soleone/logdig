@@ -52,6 +52,7 @@
     "release-it": "^20.2.1"
   },
   "dependencies": {
-    "@clack/prompts": "^1.9.1"
+    "@clack/prompts": "^1.9.1",
+    "fast-string-width": "^3.0.2"
   }
 }

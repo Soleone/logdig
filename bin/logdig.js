@@ -14,6 +14,7 @@ import { editConfig } from "../src/config-menu.js";
 import { DEFAULT_PROMPTS, pickBackfillRange } from "../src/prompt-flows.js";
 import { statusPrefix, statusPrefixWidth } from "../src/cli-status.js";
 import { createBackfillProgress } from "../src/backfill-progress.js";
+import { createBackfillMap } from "../src/backfill-map.js";
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 const relativeEntry = path.relative(process.cwd(), fileURLToPath(import.meta.url)).split(path.sep).join("/");
@@ -164,6 +165,7 @@ async function backfill(args) {
   let dryRun = false;
   let skipToday = false;
   let force = false;
+  let verbose = false;
   let selectedAgent;
   let selectedModel = settings.model;
   let selectedThinking = settings.thinkingLevel;
@@ -175,6 +177,8 @@ async function backfill(args) {
       skipToday = true;
     } else if (arg === "--force") {
       force = true;
+    } else if (arg === "--verbose") {
+      verbose = true;
     } else if (arg === "--agent") {
       selectedAgent = args[++index];
       if (!selectedAgent || selectedAgent.startsWith("-")) throw new Error("--agent requires auto, pi, claude, codex, or agy");
@@ -239,11 +243,23 @@ async function backfill(args) {
     return;
   }
 
-  console.log("Results are shown in session order; processing remains parallel.");
-  console.log("One result per work period; resumed sessions may have multiple dated rows.");
-  if (!dryRun) console.log("Summarizing may take a few minutes. Finished results wait to print until earlier sessions finish; other sessions keep processing.");
+  const showMap = process.stdout.isTTY && process.env.TERM !== "dumb" && !dryRun && !verbose;
+  if (showMap) {
+    console.log("Each square is one work period. Summarizing may take a few minutes.");
+  } else {
+    console.log("Results are shown in session order; processing remains parallel.");
+    console.log("One result per work period; resumed sessions may have multiple dated rows.");
+    if (!dryRun) console.log("Summarizing may take a few minutes. Finished results wait to print until earlier sessions finish; other sessions keep processing.");
+  }
   console.log();
-  const progress = createBackfillProgress({ total: found.sessions.length, concurrency: settings.concurrency, dryRun });
+  const progress = showMap
+    ? createBackfillMap({
+      rangeLabel: range.all ? "all history" : `last ${range.days} day${range.days === 1 ? "" : "s"}`,
+      firstDate: found.firstDate,
+      lastDate: found.lastDate,
+      concurrency: settings.concurrency,
+    })
+    : createBackfillProgress({ total: found.sessions.length, concurrency: settings.concurrency, dryRun });
   const interrupt = () => { cleanupProgress(); process.kill(process.pid, "SIGINT"); };
   const terminate = () => { cleanupProgress(); process.kill(process.pid, "SIGTERM"); };
   function cleanupProgress() {
@@ -256,7 +272,7 @@ async function backfill(args) {
   let result;
   try {
     result = await writeSessions(createSummaryClient(generationSettings), found.sessions, settings, {
-      ...found, dryRun, force, onProgress: progress.onProgress, onSessionComplete: progress.onSessionComplete,
+      ...found, dryRun, force, onPlan: progress.onPlan, onProgress: progress.onProgress, onSessionComplete: progress.onSessionComplete,
     });
   } finally {
     cleanupProgress();
@@ -273,7 +289,7 @@ async function backfill(args) {
   if (result.sessionsSkipped) console.log(`${result.sessionsSkipped} session${result.sessionsSkipped === 1 ? "" : "s"} skipped (outside the date range or without journalable messages${skipToday ? ", or active today" : ""}).`);
   if (skipToday) console.log(`${result.blocksExcludedToday} work period${result.blocksExcludedToday === 1 ? "" : "s"} excluded because of activity today (--skip-today).`);
   if (result.dates.length) {
-    console.log(`Daily-note dates: ${result.dates.join(", ")}`);
+    if (!showMap) console.log(`Daily-note dates: ${result.dates.join(", ")}`);
     if (dryRun && result.summariesCreated) console.log(`${result.summariesCreated} work block${result.summariesCreated === 1 ? "" : "s"} would need summarizing. Large blocks may require multiple model requests each.`);
     if (!result.summariesCreated && !result.errors.length) console.log("These unchanged work blocks need no model requests.");
   } else if (!result.errors.length) {
@@ -425,9 +441,10 @@ function helpText() {
     "  logdig init                         guided setup; nothing is summarized",
     "  logdig doctor                       check paths and summary backend without a model request",
     "  logdig config                       interactive settings menu (redirected: prints JSON)",
-    "  logdig backfill [N|all] [--dry-run] [--skip-today] [--force]",
+    "  logdig backfill [N|all] [--dry-run] [--skip-today] [--force] [--verbose]",
     "                                      saves missing summaries; existing ones are kept",
     "                                      --force rewrites saved summaries for the selected days",
+    "                                      --verbose lists every session instead of the live map",
     "                                      [--agent auto|pi|claude|codex|agy]",
     "                                      --agent picks Pi, Claude Code, Codex, or Agy for this run only",
     "                                      [--model model|provider/model|default]",

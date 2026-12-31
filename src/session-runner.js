@@ -256,24 +256,36 @@ export async function writeSessions(modelClient, sessions, settings, range = {})
     return pending;
   };
 
-  async function writeSession(session, index) {
-    const { errors, sessionResults } = results[index];
-    const progress = { index: index + 1, total: sessions.length, sessionId: session.header.id };
+  function planSession(session) {
     let blocks;
     try {
       blocks = workBlocksForSession(session, settings.timeZone);
     } catch (error) {
+      return { error };
+    }
+    const versions = journaledEntries.get(session.header.id) || [];
+    journaledEntries.set(session.header.id, versions);
+    assignLegacyBlocks(versions, blocks);
+    return { blocks, versions, selected: selectedBlockIndexes(blocks, versions, range) };
+  }
+
+  const plans = sessions.map(planSession);
+  range.onPlan?.(plans.flatMap(({ blocks = [], selected }) => blocks
+    .filter((_, blockIndex) => selected.has(blockIndex))
+    .map(({ blockId, project, date }) => ({ blockId, project, date }))));
+
+  async function writeSession(session, index) {
+    const { errors, sessionResults } = results[index];
+    const progress = { index: index + 1, total: sessions.length, sessionId: session.header.id };
+    const { blocks, versions, selected, error } = plans[index];
+    if (error) {
       errors.push(`${session.header.id}: ${error.message}`);
       sessionResults.push({ sessionId: session.header.id, status: "error", error: error.message });
       range.onProgress?.({ ...progress, phase: "error", status: "FAILED", error: error.message });
       return;
     }
-    const versions = journaledEntries.get(session.header.id) || [];
-    journaledEntries.set(session.header.id, versions);
-    assignLegacyBlocks(versions, blocks);
     const excludedToday = range.skipToday ? blocks.filter((block) => block.activityDates.some((date) => date > range.lastDate)).length : 0;
     blocksExcludedToday += excludedToday;
-    const selected = selectedBlockIndexes(blocks, versions, range);
     if (!selected.size) {
       sessionsSkipped++;
       const reason = excludedToday ? "work periods active today (--skip-today)" : blocks.length ? "outside date range" : "no journalable events";

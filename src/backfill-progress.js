@@ -1,27 +1,5 @@
-import { stripVTControlCharacters } from "node:util";
 import { progressStatus } from "./cli-status.js";
-
-function cleanText(value) {
-  return stripVTControlCharacters(String(value ?? "")).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
-}
-
-function fitLiveLine(line, columns) {
-  const limit = Math.max(0, columns - 1);
-  let width = 0;
-  let fitted = "";
-  for (const token of line.match(/\x1b\[[0-9;]*m|./gu) || []) {
-    if (token.startsWith("\x1b[")) {
-      fitted += token;
-      continue;
-    }
-    // Conservatively allow two cells for non-ASCII text so panel rows never wrap.
-    const cells = token.codePointAt(0) > 127 ? 2 : 1;
-    if (width + cells > limit) break;
-    width += cells;
-    fitted += token;
-  }
-  return fitted + (line.includes("\x1b[") ? "\x1b[0m" : "");
-}
+import { cleanText, clipToWidth, formatElapsed } from "./terminal-text.js";
 
 export function createBackfillProgress({ total, concurrency, dryRun = false, stream = process.stdout, term = process.env.TERM, icons, noColor }) {
   const live = stream.isTTY && term !== "dumb" && !dryRun;
@@ -69,16 +47,14 @@ export function createBackfillProgress({ total, concurrency, dryRun = false, str
       lines.push(`Active sessions (stage elapsed${hidden ? `; ${hidden} not shown` : ""}):`);
       const active = [...activeSessions].sort((left, right) => left.index - right.index);
       for (const session of active.slice(0, capacity)) {
-        const seconds = Math.max(0, Math.floor((Date.now() - session.stageStartedAt) / 1000));
-        const elapsed = `${String(Math.floor(seconds / 60)).padStart(2, "0")}m ${String(seconds % 60).padStart(2, "0")}s`;
-        lines.push(sessionLabel(session.event, session.event.status, elapsed));
+        lines.push(sessionLabel(session.event, session.event.status, formatElapsed(Date.now() - session.stageStartedAt)));
       }
     }
     if (waitingCount) {
       const blocker = String(nextResult + 1).padStart(String(total).length, "0");
       lines.push(`${waitingCount} finished session${waitingCount === 1 ? "" : "s"} waiting to print after #${blocker}.${waitingFailed ? ` ${waitingFailed} with errors.` : ""}`);
     }
-    stream.write(lines.map((line) => fitLiveLine(line, stream.columns || 80)).join("\n") + "\n");
+    stream.write(lines.map((line) => clipToWidth(line, (stream.columns || 80) - 1)).join("\n") + "\n");
     panelRows = lines.length;
   }
 

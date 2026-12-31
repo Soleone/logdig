@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { stripVTControlCharacters } from "node:util";
+import stringWidth from "fast-string-width";
 import { createBackfillProgress } from "../src/backfill-progress.js";
 
 class Terminal extends EventEmitter {
@@ -241,8 +242,7 @@ test("narrow panels clip rows, sanitize terminal controls, and leave no resize l
   progress.onProgress(event(1, "SUMMARIZING", { project: "项目".repeat(50) + "\x1b[2J\nmalicious" }));
   assert.doesNotMatch(stream.output, /\x1b\[2J|malicious/);
   for (const line of stripVTControlCharacters(stream.output).split("\n")) {
-    const cells = [...line].reduce((width, char) => width + (char.codePointAt(0) > 127 ? 2 : 1), 0);
-    assert.ok(cells < stream.columns, line);
+    assert.ok(stringWidth(line) < stream.columns, line);
   }
   assert.equal(stream.listenerCount("resize"), 1);
   stream.columns = 70;
