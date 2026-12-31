@@ -87,7 +87,7 @@ export async function editConfig(commandName = "logdig", {
         { value: "cacheDirectory", label: "Summary cache folder", hint: withOverride(settings.cacheDirectory, "cacheDirectory", env) },
         { value: "heading", label: "Journal heading & anchor", hint: withOverride(headingHint, "dailyHeader", env) },
         { value: "dailySummary", label: "Summary length", hint: withOverride(settings.dailySummary, "dailySummary", env) },
-        { value: "runtime", label: "Timezone, concurrency & CLIs", hint: `${settings.timeZone} · ${settings.concurrency} parallel` },
+        { value: "runtime", label: "Timezone, automatic capture & CLIs", hint: `${settings.timeZone} · ${settings.concurrency} parallel · capture ${settings.autoCapture ? "on" : "off"}` },
         { value: "done", label: "Done" },
       ],
       ...io,
@@ -235,6 +235,7 @@ export async function editConfig(commandName = "logdig", {
           options: [
             { value: "timeZone", label: "Timezone", hint: withOverride(settings.timeZone, "timeZone", env) },
             { value: "concurrency", label: "Parallel sessions", hint: String(settings.concurrency) },
+            { value: "autoCapture", label: "Automatic capture", hint: withOverride(settings.autoCapture ? "on" : "off", "autoCapture", env) },
             ...BACKEND_NAMES.map((name) => {
               const info = summaryBackendFor({ summaryBackend: name });
               return {
@@ -264,6 +265,10 @@ export async function editConfig(commandName = "logdig", {
             validate: (value) => validateSettings({ ...settings, concurrency: value }).concurrency,
           });
           if (!prompts.isCancel(nextConcurrency)) await save({ ...settings, concurrency: nextConcurrency }, `Parallel sessions: ${nextConcurrency}`);
+        } else if (sub === "autoCapture") {
+          prompts.log?.info?.(`Summarizes recent sessions whenever Pi shuts down, which can delay shutdown and may incur model charges. Needs the Pi extension: '${commandName} pi-install'.`, io);
+          const nextCapture = await prompts.confirm({ message: "Capture automatically when Pi shuts down?", initialValue: settings.autoCapture, ...io });
+          if (!prompts.isCancel(nextCapture)) await save({ ...settings, autoCapture: nextCapture }, `Automatic capture: ${nextCapture ? "on" : "off"}`);
         } else {
           const nextCommand = await promptTextField(prompts, {
             io,

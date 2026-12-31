@@ -505,3 +505,21 @@ test("listBackendEfforts parses pi --help and agy --help live", async () => {
     ["default", "off", "low", "medium", "high", "xhigh", "max"],
   );
 });
+
+test("automatic capture is switched on and off from the runtime submenu", async (t) => {
+  const w = await workspace(t);
+  const run = async (answers) => {
+    const { prompts, calls, logs } = createFakePrompts(["runtime", "autoCapture", ...answers]);
+    await editConfig("logdig", { env: w.env, prompts, resolveBackend: async () => "pi" });
+    return { confirm: calls.find((call) => call.kind === "confirm"), logs };
+  };
+  const enabled = await run([true, "back", "done"]);
+  assert.equal(enabled.confirm.initialValue, false);
+  assert.ok(enabled.logs.some((line) => /delay shutdown.*charges.*pi-install/.test(line)));
+  assert.equal((await saved(w)).autoCapture, true);
+  await run([CANCEL, "back", "done"]);
+  assert.equal((await saved(w)).autoCapture, true);
+  const disabled = await run([false, "back", "done"]);
+  assert.equal(disabled.confirm.initialValue, true);
+  assert.equal((await saved(w)).autoCapture, false);
+});

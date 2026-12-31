@@ -30,7 +30,7 @@ Run `logdig config` later to change anything from a menu. Each valid change save
 - **History sources:** turn a tool off or point to a custom folder.
 - **Journal heading & anchor:** set `# Log` as the anchor to create Projects at the end of the Log section, before the next same-level or higher-level heading. Leave it blank to append at the end of the note. Missing anchors also append at the end; existing Projects sections stay in place.
 - **Thinking level:** defaults to no LogDig override. Higher levels may improve summaries but can take longer and cost more.
-- **Timezone, concurrency & CLIs:** four independent sessions run at once by default; use `1` for sequential processing.
+- **Timezone, automatic capture & CLIs:** four independent sessions run at once by default; use `1` for sequential processing.
 
 Environment overrides are labeled and still take precedence. Redirected output stays read-only.
 
