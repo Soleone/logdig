@@ -6,6 +6,22 @@ const CONTEXT_LIMIT = 3200;
 const CONTEXT_EVENTS = 6;
 const ACTIVITY_ROLES = new Set(["user", "assistant", "toolResult", "bashExecution"]);
 
+// Whole messages that ask for no work: greetings, connection checks, agent housekeeping, bare punctuation.
+const THROWAWAY_MESSAGES = [
+  /^(?:(?:say|just say) )?(?:hi|hey|hello|yo|hallo|ping|test|testing)(?: there)?[\s.!?]*$/i,
+  /^(?:reply|respond|answer) with (?:just |only |exactly:? ?)?["'`]?ok["'`]?[\s.!]*$/i,
+  /^\/(?:clear|login|logout|exit|quit|model|config|plugin|reload-plugins|status|usage|help)(?:\s.*)?$/i,
+  /^[^\p{L}\p{N}]*$/u,
+];
+
+// Any recorded tool use keeps the session, however short its messages are.
+function isThrowawaySession(events) {
+  const messages = events.filter((event) => event.kind === "user intent");
+  return messages.length > 0
+    && events.every((event) => event.kind === "user intent" || event.kind === "assistant outcome")
+    && messages.every(({ text }) => THROWAWAY_MESSAGES.some((pattern) => pattern.test(text.trim())));
+}
+
 function precedingContext(events) {
   const context = [];
   let size = 0;
@@ -75,7 +91,7 @@ export function workBlocksForSession(session, timeZone) {
       activityDates: [...block.activityDates],
     });
   }
-  return journalable;
+  return isThrowawaySession(journalable.flatMap((block) => block.events)) ? [] : journalable;
 }
 
 export function blockInRange(block, range) {

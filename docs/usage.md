@@ -145,7 +145,7 @@ Missing daily-note and cache folders are created only by a real save. Raw Pi, Cl
 - Codex: `~/.codex/sessions` (or `$CODEX_HOME/sessions`), override with `PI_JOURNAL_CODEX_SESSION_DIR`
 - Agy: `~/.gemini/antigravity-cli/brain` (or `$AGY_DATA_DIR/brain`), override with `PI_JOURNAL_AGY_SESSION_DIR`
 
-Set any history folder in `logdig config` to read another path, or enter `off` to skip it. Subagent transcripts are skipped. A resumed Claude Code session copies earlier records into a new file, so each record is counted once, in the earlier session. LogDig only reads those folders and never changes them.
+Set any history folder in `logdig config` to read another path, or enter `off` to skip it. Subagent transcripts are skipped. So are throwaway sessions: ones with only a greeting, a connection check such as “reply with OK”, or housekeeping like `/clear`, and no recorded tool use. A resumed Claude Code session copies earlier records into a new file, so each record is counted once, in the earlier session. LogDig only reads those folders and never changes them.
 
 **Summary backend:** `summaryBackend` defaults to `auto`, which picks the first installed backend in order (`pi`, `claude`, `codex`, `agy`) so one run summarizes all sessions with one tool. Pin `pi`, `claude`, `codex`, or `agy` in `logdig config` (or `PI_JOURNAL_SUMMARY_BACKEND`) to choose one, or pass `--agent` for a single run. Each backend runs one-shot and isolated (no tools, no saved summary session) using its configured command (`piCommand`/`PI_JOURNAL_PI_COMMAND`, `claudeCommand`/`PI_JOURNAL_CLAUDE_COMMAND`, `codexCommand`/`PI_JOURNAL_CODEX_COMMAND`, `agyCommand`/`PI_JOURNAL_AGY_COMMAND`).
 

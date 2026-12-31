@@ -135,3 +135,21 @@ test("legacy snapshots map to the block containing their old journal timestamp",
   assert.equal(versions[2].legacy, undefined);
   assert.equal(versions[0].legacy, true);
 });
+
+test("sessions made only of greetings, connection checks, or housekeeping are not journaled", () => {
+  const session = (texts, reply) => blocks([
+    ...texts.map((text, index) => message(`user-${index}`, "2026-10-01T10:00:00Z", "user", text)),
+    ...(reply ? [message("reply", "2026-10-01T10:01:00Z", "assistant", reply)] : []),
+  ]);
+  for (const texts of [["hi"], ["Say hi!"], ["/clear"], ["/clear", "hey there"], ["Reply with exactly: OK"], ["-"]]) {
+    assert.equal(session(texts, "Hi! What can I help with?").length, 0, texts.join(", "));
+  }
+  for (const texts of [["commit"], ["hi", "what is my IP?"], ["hi, fix the login bug"], ["/review"], ["test the parser"]]) {
+    assert.equal(session(texts, "Done.").length, 1, texts.join(", "));
+  }
+});
+
+test("a greeting is journaled when the session went on to use tools", () => {
+  const call = message("call", "2026-10-01T10:01:00Z", "assistant", [{ type: "toolCall", id: "1", name: "edit", arguments: { path: "a.js" } }]);
+  assert.equal(blocks([message("hi", "2026-10-01T10:00:00Z"), call]).length, 1);
+});
